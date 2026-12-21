@@ -1,4 +1,5 @@
 #include "iconimageprovider.hpp"
+#include "icontheme.hpp"
 #include <algorithm>
 
 #include <private/qiconloader_p.h>
@@ -6,6 +7,7 @@
 #include <qbytearray.h>
 #include <qchar.h>
 #include <qcolor.h>
+#include <qcoreapplication.h>
 #include <qdir.h>
 #include <qfile.h>
 #include <qguiapplication.h>
@@ -21,6 +23,7 @@
 #include <qstring.h>
 #include <qstringview.h>
 #include <qtypes.h>
+#include <qthread.h>
 
 // "rev" only changes the string to get past Qt Quick's pixmap cache. It is read as the last
 // parameter only, and "color" as the last one before it; a name or path that ends like a valid
@@ -147,10 +150,25 @@ QIcon themeIcon(const QString& name, const QString& color, const QSize& size, qr
 		if (!recolored.isNull()) return QIcon(recolored);
 	}
 
+
+	// requestPixmap runs on Qt Quick's pixmap reader thread. The platform theme's icon engine
+	// (for example qt6ct's KIconEngine) must not be created there: KIconLoader keeps
+	// thread-local state, and a theme change refreshes it from the GUI thread while this thread
+	// still uses its own copy. Resolve the file from the thread-safe index instead.
+	if (QThread::currentThread() != QCoreApplication::instance()->thread()) {
+		const auto file = IconThemeIndex::instance()->fileForImage(name);
+		return file.isEmpty() ? QIcon() : QIcon(file);
+	}
+
 	return QIcon(QIconLoader::instance()->iconEngine(name));
 }
 
 } // namespace
+
+IconImageProvider::IconImageProvider(): QQuickImageProvider(QQuickImageProvider::Pixmap) {
+	// fileForImage() on the pixmap thread waits for the scan started here on the GUI thread.
+	IconThemeIndex::instance()->ensureStarted();
+}
 
 QPixmap
 IconImageProvider::requestPixmap(const QString& id, QSize* size, const QSize& requestedSize) {

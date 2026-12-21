@@ -39,6 +39,7 @@ private slots:
 	void rulesOutMissingIcons();
 	void noticesInstalledIcon();
 	void noticesInstalledApplication();
+	void resolvesThemeIconOffMainThread();
 
 private:
 	[[nodiscard]] QString folderOf(const QString& theme) const;

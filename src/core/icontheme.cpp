@@ -553,7 +553,11 @@ void IconThemeIndex::followTheme() {
 
 void IconThemeIndex::announce(const QString& current) {
 	qCDebug(logIconTheme) << "Icon theme changed from" << this->announcedTheme << "to" << current;
-	this->announcedTheme = current;
+	{
+		QMutexLocker locker(&this->filesMutex);
+		this->announcedTheme = current;
+		this->scanDone.wakeAll();
+	}
 	this->mThemeRevision++;
 
 	// Before the signals: a handler that spins the event loop must not see an older scan published.
@@ -563,8 +567,21 @@ void IconThemeIndex::announce(const QString& current) {
 	emit this->themeRevisionChanged();
 }
 
+void IconThemeIndex::ensureStarted() {
+	if (!this->started) this->index(QIcon::themeName());
+}
+
 QString IconThemeIndex::file(const QString& icon) {
 	if (!this->started) this->index(QIcon::themeName());
+	QMutexLocker locker(&this->filesMutex);
+	return this->files.value(icon);
+}
+
+QString IconThemeIndex::fileForImage(const QString& icon) {
+	QMutexLocker locker(&this->filesMutex);
+	while (!this->hasFiles || this->filesTheme != this->announcedTheme) {
+		this->scanDone.wait(&this->filesMutex);
+	}
 	return this->files.value(icon);
 }
 
@@ -623,7 +640,21 @@ void IconThemeIndex::onScanCompleted(
 
 	// A cancelled scan is partial, even if its theme was set again since. It left scanQueued set.
 	const auto current = !this->scanCancelled && theme == this->indexedTheme;
-	const auto changed = this->mRevision == 0 || files != this->files;
+	auto changed = false;
+	auto count = qsizetype(0);
+	{
+		QMutexLocker locker(&this->filesMutex);
+		const auto themeChanged = !this->hasFiles || this->filesTheme != theme;
+		changed = this->mRevision == 0 || files != this->files || themeChanged;
+		if (current && changed) {
+			count = files.size();
+			this->files = std::move(files);
+			this->filesTheme = theme;
+			this->hasFiles = true;
+			this->mRevision++;
+		}
+		if (current) this->scanDone.wakeAll();
+	}
 	if (current && !changed) this->unchangedUntil = QDeadlineTimer(UNCHANGED_RESCAN_DELAY);
 
 	if (current) {
@@ -632,9 +663,7 @@ void IconThemeIndex::onScanCompleted(
 	}
 
 	if (current && changed) {
-		qCDebug(logIconTheme) << "Indexed" << files.size() << "icons of" << theme;
-		this->files = std::move(files);
-		this->mRevision++;
+		qCDebug(logIconTheme) << "Indexed" << count << "icons of" << theme;
 		emit this->revisionChanged();
 	}
 

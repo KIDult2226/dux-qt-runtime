@@ -7,6 +7,7 @@
 #include <qdeadlinetimer.h>
 #include <qhash.h>
 #include <qlist.h>
+#include <qmutex.h>
 #include <qobject.h>
 #include <qrunnable.h>
 #include <qstring.h>
@@ -14,6 +15,7 @@
 #include <qtimer.h>
 #include <qtmetamacros.h>
 #include <qtypes.h>
+#include <qwaitcondition.h>
 
 class IconThemeIndex;
 
@@ -49,6 +51,12 @@ public:
 	// icon-theme.cache it tries every folder of the theme. False if the index is not sure, and it
 	// never starts the index. Reads the times of some folders, once per pass of the event loop.
 	[[nodiscard]] bool rulesOut(const QString& icon);
+	// Starts the initial scan. Call on the application thread before fileForImage().
+	void ensureStarted();
+	// Safe from any thread. Waits until the announced theme has a published scan, then
+	// returns the best file for the icon. Used by the icon image provider instead of
+	// creating a platform icon engine on its pixmap thread.
+	[[nodiscard]] QString fileForImage(const QString& icon);
 	[[nodiscard]] qint32 revision() const { return this->mRevision; }
 	// Counts the changes of the theme name. Unlike revision() it needs no scan.
 	[[nodiscard]] qint32 themeRevision() const { return this->mThemeRevision; }
@@ -88,6 +96,11 @@ private:
 	// Qt's fallback theme at the last scan.
 	QString fallbackTheme;
 	bool checkedCurrent = false;
+	// Guards files, announcedTheme and the scan state read by fileForImage().
+	mutable QMutex filesMutex;
+	QWaitCondition scanDone;
+	QString filesTheme;
+	bool hasFiles = false;
 	qint32 mRevision = 0;
 	QTimer rescanTimer;
 	// Runs while the last scan found nothing new.
