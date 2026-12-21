@@ -7,7 +7,7 @@
 
 class IconImageProvider: public QQuickImageProvider {
 public:
-	explicit IconImageProvider(): QQuickImageProvider(QQuickImageProvider::Pixmap) {}
+	explicit IconImageProvider();
 
 	QPixmap requestPixmap(const QString& id, QSize* size, const QSize& requestedSize) override;
 

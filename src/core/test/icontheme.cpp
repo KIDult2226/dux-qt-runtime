@@ -16,6 +16,7 @@
 #include <qtest.h>
 #include <qtestcase.h>
 #include <qtestsupport_core.h>
+#include <qthread.h>
 #include <qthreadpool.h>
 #include <qwindow.h>
 
@@ -480,6 +481,36 @@ void TestIconTheme::drawsDefaultSize() {
 	QCOMPARE(pixmap.devicePixelRatio(), qGuiApp->devicePixelRatio());
 	QCOMPARE(pixmap.deviceIndependentSize(), QSizeF(100, 100));
 	QCOMPARE(size, pixmap.size());
+}
+
+// The image provider runs requestPixmap() on Qt Quick's pixmap reader thread. Resolve
+// theme icons from the index there instead of creating a platform icon engine.
+void TestIconTheme::resolvesThemeIconOffMainThread() {
+	const auto svg = QByteArray(
+	    "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\">"
+	    "<rect width=\"16\" height=\"16\"/></svg>"
+	);
+	QVERIFY(writeFile(this->folderOf("qs-test-b"), svg));
+
+	auto* index = IconThemeIndex::instance();
+	index->setTheme("qs-test-a");
+	QTRY_COMPARE(index->file("qs-test-icon"), this->folderOf("qs-test-a"));
+
+	IconImageProvider provider;
+	index->setTheme("qs-test-b");
+
+	QSize size;
+	QPixmap pixmap;
+	auto* thread = QThread::create([&] {
+		pixmap = provider.requestPixmap("qs-test-icon", &size, QSize(48, 48));
+	});
+	thread->start();
+	QTRY_VERIFY_WITH_TIMEOUT(thread->isFinished(), 5000);
+	thread->wait();
+	delete thread;
+
+	QCOMPARE(pixmap.size(), QSize(48, 48));
+	QCOMPARE(size, QSize(48, 48));
 }
 
 QTEST_MAIN(TestIconTheme);

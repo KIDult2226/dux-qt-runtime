@@ -5,12 +5,14 @@
 #include <qcoreevent.h>
 #include <qdeadlinetimer.h>
 #include <qhash.h>
+#include <qmutex.h>
 #include <qobject.h>
 #include <qrunnable.h>
 #include <qstring.h>
 #include <qtimer.h>
 #include <qtmetamacros.h>
 #include <qtypes.h>
+#include <qwaitcondition.h>
 
 class IconThemeIndex;
 
@@ -38,6 +40,12 @@ public:
 
 	// Indexes the current theme on first use and returns nothing until that scan is done.
 	[[nodiscard]] QString file(const QString& icon);
+	// Starts the initial scan. Call on the application thread before fileForImage().
+	void ensureStarted();
+	// Safe from any thread. Waits until the announced theme has a published scan, then
+	// returns the best file for the icon. Used by the icon image provider instead of
+	// creating a platform icon engine on its pixmap thread.
+	[[nodiscard]] QString fileForImage(const QString& icon);
 	[[nodiscard]] qint32 revision() const { return this->mRevision; }
 	// Counts the changes of the theme name. Unlike revision() it needs no scan.
 	[[nodiscard]] qint32 themeRevision() const { return this->mThemeRevision; }
@@ -67,6 +75,11 @@ private:
 	qint32 mThemeRevision = 0;
 	QString indexedTheme;
 	QHash<QString, QString> files;
+	// Guards files, announcedTheme and the scan state read by fileForImage().
+	mutable QMutex filesMutex;
+	QWaitCondition scanDone;
+	QString filesTheme;
+	bool hasFiles = false;
 	qint32 mRevision = 0;
 	QTimer rescanTimer;
 	// Runs while the last scan found nothing new.

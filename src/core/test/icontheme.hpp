@@ -28,6 +28,7 @@ private slots:
 	void dropsCancelledScan();
 	void drawsRequestedPixels();
 	void drawsDefaultSize();
+	void resolvesThemeIconOffMainThread();
 
 private:
 	[[nodiscard]] QString folderOf(const QString& theme) const;
