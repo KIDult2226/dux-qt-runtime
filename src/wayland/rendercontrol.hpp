@@ -59,6 +59,7 @@ public:
 	SurfaceBufferPool* pool = nullptr;
 	QSize size;
 	bool alpha = false;
+	bool hdr = false;
 	// Set by renderFrame(), cleared by SurfaceBufferPool::onRelease().
 	bool busy = false;
 	// Keep the dmabuf alive until the GL objects are destroyed.
@@ -81,9 +82,9 @@ class SurfaceBufferPool {
 public:
 	explicit SurfaceBufferPool(WaylandRenderControl* control): control(control) {}
 
-	[[nodiscard]] bool available(QSize size, bool alpha) const;
-	// Requires available(size, alpha).
-	SurfaceBuffer* acquire(QSize size, bool alpha);
+	[[nodiscard]] bool available(QSize size, bool alpha, bool hdr) const;
+	// Requires available(size, alpha, hdr).
+	SurfaceBuffer* acquire(QSize size, bool alpha, bool hdr);
 	bool prepare(QQuickWindow* window, QRhi* rhi, SurfaceBuffer* buffer, bool partial);
 	// Render thread, frame in flight. `changed` is unset when the whole frame changed.
 	void drawn(SurfaceBuffer* buffer, const std::optional<QRegion>& changed);
@@ -98,7 +99,7 @@ private:
 	static void onRelease(void* data, wl_buffer* buffer);
 	static const wl_buffer_listener LISTENER;
 
-	SurfaceBuffer* create(QSize size, bool alpha);
+	SurfaceBuffer* create(QSize size, bool alpha, bool hdr);
 
 	std::vector<std::unique_ptr<SurfaceBuffer>> buffers;
 	std::shared_ptr<QRhiRenderBuffer> depthStencil;

@@ -21,6 +21,7 @@ qt_add_library(quickshell-core STATIC
 	iconimageprovider.cpp
 	icontheme.cpp
 	imageprovider.cpp
+	hdrimageprovider.cpp
 	transformwatcher.cpp
 	boundcomponent.cpp
 	model.cpp

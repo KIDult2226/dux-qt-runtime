@@ -18,6 +18,7 @@
 #include <private/qwaylandwindow_p.h>
 #include <qcoreapplication.h>
 #include <qcoreevent.h>
+#include <qcolorspace.h>
 #include <qelapsedtimer.h>
 #include <qimage.h>
 #include <qlist.h>
@@ -246,9 +247,9 @@ void SurfaceBufferPool::onRelease(void* data, wl_buffer* /*buffer*/) {
 	buffer->pool->control->onBufferReleased();
 }
 
-SurfaceBuffer* SurfaceBufferPool::acquire(QSize size, bool alpha) {
+SurfaceBuffer* SurfaceBufferPool::acquire(QSize size, bool alpha, bool hdr) {
 	auto matches = [&](const std::unique_ptr<SurfaceBuffer>& buffer) {
-		return buffer->size == size && buffer->alpha == alpha;
+		return buffer->size == size && buffer->alpha == alpha && buffer->hdr == hdr;
 	};
 
 	// Keep old buffers until onRelease() clears busy.
@@ -262,7 +263,7 @@ SurfaceBuffer* SurfaceBufferPool::acquire(QSize size, bool alpha) {
 		return this->current;
 	}
 
-	this->current = this->create(size, alpha);
+	this->current = this->create(size, alpha, hdr);
 	return this->current;
 }
 
@@ -293,29 +294,30 @@ bool SurfaceBufferPool::trim() {
 	return released;
 }
 
-bool SurfaceBufferPool::available(QSize size, bool alpha) const {
+bool SurfaceBufferPool::available(QSize size, bool alpha, bool hdr) const {
 	auto used = 0;
 	for (const auto& buffer: this->buffers) {
-		if (!buffer->busy && buffer->size == size && buffer->alpha == alpha) return true;
+		if (!buffer->busy && buffer->size == size && buffer->alpha == alpha && buffer->hdr == hdr) return true;
 		if (buffer->busy) used++;
 	}
 
 	return used < MAX_BUFFERS;
 }
 
-SurfaceBuffer* SurfaceBufferPool::create(QSize size, bool alpha) {
+SurfaceBuffer* SurfaceBufferPool::create(QSize size, bool alpha, bool hdr) {
 	buffer::WlBufferRequest request;
 	request.width = size.width();
 	request.height = size.height();
 	request.dmabuf.renderTarget = true;
-	request.dmabuf.formats.push(
-	    buffer::WlBufferRequest::DmaFormat(alpha ? DRM_FORMAT_ARGB8888 : DRM_FORMAT_XRGB8888)
-	);
+	const auto format = hdr ? DRM_FORMAT_ABGR16161616F
+	                        : (alpha ? DRM_FORMAT_ARGB8888 : DRM_FORMAT_XRGB8888);
+	request.dmabuf.formats.push(buffer::WlBufferRequest::DmaFormat(format));
 
 	auto result = std::make_unique<SurfaceBuffer>();
 	result->pool = this;
 	result->size = size;
 	result->alpha = alpha;
+	result->hdr = hdr;
 	result->buffer.reset(buffer::WlBufferManager::instance()->createBuffer(request));
 
 	if (!result->buffer) {
@@ -325,8 +327,8 @@ SurfaceBuffer* SurfaceBufferPool::create(QSize size, bool alpha) {
 			                               "into shm buffers instead.";
 		}
 
-		const auto format = alpha ? WL_SHM_FORMAT_ARGB8888 : WL_SHM_FORMAT_XRGB8888;
-		result->shm = buffer::shm::WlShmTarget::create(size, format);
+		const auto shmFormat = alpha ? WL_SHM_FORMAT_ARGB8888 : WL_SHM_FORMAT_XRGB8888;
+		result->shm = buffer::shm::WlShmTarget::create(size, shmFormat);
 		result->buffer.reset(result->shm);
 	}
 
@@ -357,7 +359,8 @@ bool SurfaceBufferPool::prepare(
 		// The image's own format: QRhiVulkan creates the view with it.
 		auto* imported = buffer->import->texture()->rhiTexture();
 		const auto native = imported->nativeTexture();
-		buffer->texture.reset(rhi->newTexture(imported->format(), size, 1, QRhiTexture::RenderTarget));
+		const auto textureFormat = buffer->hdr ? QRhiTexture::RGBA16F : imported->format();
+		buffer->texture.reset(rhi->newTexture(textureFormat, size, 1, QRhiTexture::RenderTarget));
 		if (!buffer->texture->createFrom({.object = native.object, .layout = 0})) return false;
 	}
 
@@ -831,16 +834,18 @@ void WaylandRenderControl::renderFrame() {
 	const auto pixelSize = frame->surfaceSize * frame->scale;
 	auto* decoration = waylandWindow->decoration();
 	const auto alpha = decoration || window->requestedFormat().hasAlpha();
+	const auto hdr = window->requestedFormat().colorSpace().transferFunction()
+	    == QColorSpace::TransferFunction::St2084;
 	if (pixelSize.isEmpty()) {
 		this->commitWithoutFrame();
 		return;
 	}
 	// onBufferReleased() schedules another frame.
-	if (!this->pool.available(pixelSize, alpha)) {
+	if (!this->pool.available(pixelSize, alpha, hdr)) {
 		this->bufferAwaited = true;
 		return;
 	}
-	frame->buffer = this->pool.acquire(pixelSize, alpha);
+	frame->buffer = this->pool.acquire(pixelSize, alpha, hdr);
 	if (!frame->buffer) {
 		this->skipFrame();
 		return;

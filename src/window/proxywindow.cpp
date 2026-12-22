@@ -7,6 +7,7 @@
 #include <private/qquickitem_p.h>
 #include <private/qquickwindow_p.h>
 #include <qcontainerfwd.h>
+#include <qcolorspace.h>
 #include <qcoreevent.h>
 #include <qevent.h>
 #include <qguiapplication.h>
@@ -140,13 +141,19 @@ void ProxyWindowBase::ensureQWindow() {
 		if (opaque) format.setAlphaBufferSize(0);
 		else format.setAlphaBufferSize(8);
 
+		if (this->qsSurfaceFormat.hdr) {
+			format.setColorSpace(QColorSpace(QColorSpace::Bt2100Pq));
+		}
+
 		if (enableDebug) format.setOption(QSurfaceFormat::DebugContext);
 		if (disableVSync) format.setSwapInterval(0);
 
 		format.setSwapBehavior(QSurfaceFormat::DoubleBuffer);
-		format.setRedBufferSize(8);
-		format.setGreenBufferSize(8);
-		format.setBlueBufferSize(8);
+		if (!this->qsSurfaceFormat.hdr) {
+			format.setRedBufferSize(8);
+			format.setGreenBufferSize(8);
+			format.setBlueBufferSize(8);
+		}
 	}
 
 	this->mSurfaceFormat = format;
