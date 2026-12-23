@@ -122,6 +122,17 @@ bool WlrLayershell::deleteOnInvisible() const {
 }
 
 void WlrLayershell::setVisibleDirect(bool visible) {
+	if (visible && this->bridge && this->window && !this->window->isVisible()) {
+		const auto* target = this->mScreen ? this->mScreen : this->window->screen();
+		if (!this->bridge->canReuse(this->compositorPicksScreen ? nullptr : target)) {
+			this->deleteWindow();
+		}
+	}
+
+	this->ProxyWindowBase::setVisibleDirect(visible);
+}
+
+void WlrLayershell::setVisibleDirect(bool visible) {
 	if (!qs::window::WindowRenderControl::enabled()) {
 		ProxyWindowBase::setVisibleDirect(visible);
 		return;
