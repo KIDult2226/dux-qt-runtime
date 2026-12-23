@@ -51,6 +51,9 @@ public:
 signals:
 	/// Sent when the last window is closed.
 	///
+	/// Hiding a window doesn't count, and neither does a layer window the compositor closes,
+	/// such as when its screen is unplugged.
+	///
 	/// To make the application exit when the last window is closed run `Qt.quit()`.
 	void lastWindowClosed();
 
@@ -348,6 +351,9 @@ public:
 
 signals:
 	/// Sent when the last window is closed.
+	///
+	/// Hiding a window doesn't count, and neither does a layer window the compositor closes,
+	/// such as when its screen is unplugged.
 	///
 	/// To make the application exit when the last window is closed run `Qt.quit()`.
 	void lastWindowClosed();
