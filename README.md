@@ -19,7 +19,7 @@ and plugin support are retained. Use the quickshell docs for those APIs.
 > **Y900 / 8E (SM8750) 专用 / specific**
 > - Used by Dux Shell, Files and apps on the Y900 3x HiDPI desktop; package `dux-qt-runtime-git-0.4.88.r1.g9de26830-1` (aarch64/x86_64); upstream base `9b0f339b`.
 >
-> **Branch**: `main` (`9de2683`) · **Release**: [`desktop-2026.12.24.1`](https://github.com/KIDult2226/desktop-env-forks/releases/tag/desktop-2026.12.24.1) (both architectures) · [`UPSTREAM.md`](UPSTREAM.md) records included patches.
+> **Branch**: `main` (`9de2683`) · **Release**: [`desktop-2026.12.25.1`](https://github.com/KIDult2226/desktop-env-forks/releases/tag/desktop-2026.12.25.1) (both architectures) · [`UPSTREAM.md`](UPSTREAM.md) records included patches.
 
 Linux and the BSDs get every module. Windows and macOS get the portable ones,
 see [Windows and macOS](#windows-and-macos).
