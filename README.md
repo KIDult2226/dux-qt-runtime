@@ -8,7 +8,18 @@ loading the runtime into an app's own process. Apps such as dms use
 
 The upstream QML imports, config format, pragmas, IPC commands, runtime paths
 and plugin support are retained. Use the quickshell docs for those APIs.
-The additions below are specific to this fork.
+
+> [!IMPORTANT]
+> **Y900 / 8E (SM8750) fork modifications** — maintained by [KIDult2226](https://github.com/KIDult2226) · part of the [Y900 / TB522FU Linux porting hub](https://github.com/KIDult2226/y900-porting).
+>
+> **通用 / Universal**
+> - Self-contained embedded QML runtime (`libdux-qt-runtime.so.0`) loaded into each Dux app's own process; no separate QML install, desktop entry or `qs` symlink required.
+> - Icon-theme index resolution and bounded icon scans, reload skip for objects with live bindings, QVariantMap process-environment conversion, layer-shell keyboard-focus release without waiting a frame, and packaging that drops the `libdux-qt-base` shim.
+>
+> **Y900 / 8E (SM8750) 专用 / specific**
+> - Used by Dux Shell, Files and apps on the Y900 3x HiDPI desktop; package `dux-qt-runtime-git-0.4.88.r1.g9de26830-1` (aarch64/x86_64); upstream base `9b0f339b`.
+>
+> **Branch**: `main` (`9de2683`) · **Release**: [`desktop-2026.12.23.1`](https://github.com/KIDult2226/desktop-env-forks/releases/tag/desktop-2026.12.23.1) (both architectures) · [`UPSTREAM.md`](UPSTREAM.md) records included patches.
 
 Linux and the BSDs get every module. Windows and macOS get the portable ones,
 see [Windows and macOS](#windows-and-macos).
