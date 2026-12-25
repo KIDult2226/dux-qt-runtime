@@ -843,15 +843,17 @@ void WaylandRenderControl::renderFrame() {
 	if (!inputOnly && !this->rhi && !this->initializeScene()) return;
 	if (!inputOnly && !buffer::WlBufferManager::instance()->isReady()) return;
 
+	// Frame timing is diagnostics only; keep clock reads out of the normal path.
+	const auto tracing = frameTracingEnabled();
 	QElapsedTimer timer;
-	timer.start();
+	if (tracing) timer.start();
 	this->polishing = true;
 	const auto animating = qs::core::FrameAnimationDriver::frameStarted(window);
 	const auto tickSkipped = qs::core::FrameAnimationDriver::tickSkipped();
 	this->polishItems();
 	this->polishing = false;
 	stopEmptyTextViewportObservation(window);
-	const auto polishNs = timer.nsecsElapsed();
+	const auto polishNs = tracing ? timer.nsecsElapsed() : 0;
 	if (!window->isExposed()) return;
 	if (this->inputOnly(waylandWindow)) {
 		this->commitPixel(waylandWindow);
@@ -910,17 +912,18 @@ void WaylandRenderControl::renderFrame() {
 	// The GUI thread could delete a receiver while it runs, like a grabToImage() result.
 	auto* base = qobject_cast<QsQuickWindowBase*>(window);
 	const auto blocking = base && base->hasRenderReceivers();
-	timer.restart();
+	if (tracing) timer.restart();
 	this->renderThread->submit([this, frame, acknowledge, blocking] {
 		QElapsedTimer timer;
-		timer.start();
+		const auto tracing = frameTracingEnabled();
+		if (tracing) timer.start();
 		if (acknowledge && this->tracker) this->tracker->presented();
 		this->renderThread->checkGraphicsReset();
 		if (!this->renderThread->deviceLost()) this->beginFrame();
 		frame->failed = !this->rhi->isRecordingFrame();
 		if (!frame->failed) this->sync();
 		const auto fontsFlushed = !frame->failed && this->renderThread->syncFonts(this->window());
-		frame->syncNs = timer.nsecsElapsed();
+		frame->syncNs = tracing ? timer.nsecsElapsed() : 0;
 		if (!blocking) this->synchronized.release();
 		if (!frame->failed) {
 			this->advanceAnimators();
@@ -937,7 +940,7 @@ void WaylandRenderControl::renderFrame() {
 		);
 	});
 	this->synchronized.acquire();
-	frame->waitNs = timer.nsecsElapsed();
+	frame->waitNs = tracing ? timer.nsecsElapsed() : 0;
 }
 
 void WaylandRenderControl::advanceAnimators() { this->renderThread->advanceAnimators(); }
@@ -1017,11 +1020,12 @@ void WaylandRenderControl::frameDrawn(const Frame& frame, bool tracked) {
 }
 
 void WaylandRenderControl::drawFrame(Frame& frame) {
+	const auto tracing = frameTracingEnabled();
 	QElapsedTimer timer;
-	timer.start();
+	if (tracing) timer.start();
 	auto readbackQueued = false;
 	auto tracked = false;
-	const auto finish = qScopeGuard([this, &frame, &timer, &readbackQueued, &tracked] {
+	const auto finish = qScopeGuard([this, &frame, &timer, &readbackQueued, &tracked, tracing] {
 		this->endFrame();
 		// The buffer is committed without explicit sync. QRhiGles2::endOffscreenFrame() only
 		// flushes, and as of Qt 6.12 QRhiVulkan::endOffscreenFrame() no longer waits for the GPU.
@@ -1033,7 +1037,7 @@ void WaylandRenderControl::drawFrame(Frame& frame) {
 		if (frame.rendered && frame.failed) this->pool.failed(frame.buffer);
 		else if (frame.rendered) this->frameDrawn(frame, tracked);
 		frame.pendingDamage = this->tracker && this->tracker->pendingDamageAfterPresent();
-		frame.renderNs = timer.nsecsElapsed();
+		frame.renderNs = tracing ? timer.nsecsElapsed() : 0;
 	});
 	const auto partial = this->partialRepaint();
 	const auto wrapped = partial && this->attachClip();

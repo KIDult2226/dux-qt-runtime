@@ -28,6 +28,13 @@
 #include <qtimer.h>
 #include <qtypes.h>
 
+#ifdef Q_OS_UNIX
+#include <cerrno>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
 #include "logcat.hpp"
 #include "paths.hpp"
 
@@ -54,6 +61,34 @@ QString runtimeCachePath() {
 }
 
 bool writeEntry(const QString& path, const QByteArray& data, qint64 lastUsed) {
+#ifdef Q_OS_UNIX
+	// The restore loop used to create a QFile and issue two path-based
+	// setFileTime() calls per entry. A pack holds hundreds of small files, so
+	// the open/stat/utimensat/close round trips dominate a cold start. Write
+	// through one descriptor and set both times in one futimens() call.
+	const auto encoded = QFile::encodeName(path);
+	const auto fd = ::open(encoded.constData(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+	if (fd < 0) return false;
+
+	const char* cursor = data.constData();
+	qsizetype left = data.size();
+	while (left > 0) {
+		const auto written = ::write(fd, cursor, static_cast<size_t>(left));
+		if (written < 0) {
+			if (errno == EINTR) continue;
+			::close(fd);
+			return false;
+		}
+		cursor += written;
+		left -= written;
+	}
+
+	struct timespec times[2] = {};
+	times[0].tv_sec = lastUsed;
+	times[1].tv_sec = lastUsed;
+	const auto stamped = ::futimens(fd, times) == 0;
+	return ::close(fd) == 0 && stamped;
+#else
 	auto file = QFile(path);
 	const auto time = QDateTime::fromSecsSinceEpoch(lastUsed);
 
@@ -61,6 +96,7 @@ bool writeEntry(const QString& path, const QByteArray& data, qint64 lastUsed) {
 	return file.open(QFile::WriteOnly | QFile::Unbuffered) && file.write(data) == data.size()
 	    && file.setFileTime(time, QFile::FileModificationTime)
 	    && file.setFileTime(time, QFile::FileAccessTime);
+#endif
 }
 
 bool readHeader(QDataStream& stream, QString& configPath) {
