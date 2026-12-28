@@ -89,6 +89,16 @@ void LayerSurfaceBridge::commitState() {
 	if (auto* window = qobject_cast<QsQuickWindowBase*>(this->parent())) window->requestCommit();
 }
 
+void LayerSurfaceBridge::hideSurface() {
+	this->hidden = true;
+	if (this->surface) this->surface->unmapForHide();
+}
+
+void LayerSurfaceBridge::remapSurface() {
+	this->hidden = false;
+	if (this->surface) this->surface->remapForShow();
+}
+
 void LayerSurfaceBridge::releaseKeyboardFocus() {
 	if (this->surface) this->surface->releaseKeyboardFocus();
 }
@@ -219,12 +229,71 @@ LayerSurface::~LayerSurface() {
 	this->destroy();
 }
 
+void LayerSurface::applyStateToCompositor() {
+	const auto& s = this->bridge->state;
+	auto* qwindow = this->qwindow();
+
+	if (!s.focusOnMap && !this->keyboardFocusHeld) this->holdKeyboardFocus(true);
+
+	auto size = constrainedSize(s.anchors, QHighDpi::toNativePixels(s.implicitSize, qwindow));
+	this->set_size(size.width(), size.height());
+	this->set_anchor(toWaylandAnchors(s.anchors));
+	this->set_margin(
+	    QHighDpi::toNativePixels(s.margins.top, qwindow),
+	    QHighDpi::toNativePixels(s.margins.right, qwindow),
+	    QHighDpi::toNativePixels(s.margins.bottom, qwindow),
+	    QHighDpi::toNativePixels(s.margins.left, qwindow)
+	);
+	this->set_layer(s.layer);
+	this->set_exclusive_zone(QHighDpi::toNativePixels(s.exclusiveZone, qwindow));
+	this->set_keyboard_interactivity(toWaylandKeyboardFocus(this->keyboardFocus()));
+	this->committed = s;
+	this->committed.keyboardFocus = this->keyboardFocus();
+}
+
+void LayerSurface::unmapForHide() {
+	this->surfaceShown = false;
+	if (this->unmapped) return;
+	this->unmapped = true;
+	this->configured = false;
+
+	if (this->predictionSync) {
+		wl_callback_destroy(this->predictionSync);
+		this->predictionSync = nullptr;
+	}
+	this->verifying = false;
+	++this->prediction;
+	this->bufferSize = QSize();
+	this->bufferScale = 0;
+
+	auto* window = this->window();
+	window->updateExposure();
+	// A null buffer unmaps the layer surface while keeping its role alive,
+	// unlike QWindow::hide() which destroys and recreates the whole surface.
+	window->attach(nullptr, 0, 0);
+	window->commit();
+	window->display()->flushRequests();
+}
+
+void LayerSurface::remapForShow() {
+	if (!this->unmapped) return;
+	this->surfaceShown = true;
+	this->applyStateToCompositor();
+	auto* window = this->window();
+	// Commit without a buffer to ask the compositor for a configure, then map
+	// the existing layer surface again once configure arrives.
+	window->commit();
+	window->display()->flushRequests();
+}
+
 void LayerSurface::zwlr_layer_surface_v1_configure(quint32 serial, quint32 width, quint32 height) {
 	this->ack_configure(serial);
 
 	this->compositorSize = QSize(static_cast<qint32>(width), static_cast<qint32>(height));
 	if (!this->configured) {
+		if (!this->surfaceShown) return;
 		this->configured = true;
+		this->unmapped = false;
 		this->size = this->compositorSize;
 		this->window()->resizeFromApplyConfigure(this->size);
 #if QT_VERSION < QT_VERSION_CHECK(6, 9, 0)
@@ -262,6 +331,11 @@ qs::window::WindowRenderControl* LayerSurface::renderControl() {
 bool LayerSurface::commit() {
 	const auto& p = this->bridge->state;
 	auto& c = this->committed;
+	if (!this->surfaceShown) {
+		c = p;
+		c.keyboardFocus = this->keyboardFocus();
+		return false;
+	}
 	auto changed = std::exchange(this->firstCommitPending, false);
 
 	if (p.implicitSize != c.implicitSize || p.anchors != c.anchors) {
