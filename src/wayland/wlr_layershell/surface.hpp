@@ -85,7 +85,7 @@ public:
 
 	void attachPopup(QtWaylandClient::QWaylandShellSurface* popup) override;
 
-	void commit();
+	bool commit();
 	void releaseKeyboardFocus();
 	void withdrawKeyboardFocus();
 
@@ -108,6 +108,7 @@ private:
 	[[nodiscard]] WlrKeyboardFocus::Enum keyboardFocus() const;
 
 	LayerSurfaceBridge* bridge;
+	bool firstCommitPending = true;
 	bool configured = false;
 	QSize size;
 	QSize compositorSize;

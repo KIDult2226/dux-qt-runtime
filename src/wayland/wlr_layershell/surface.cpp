@@ -85,7 +85,7 @@ toWaylandKeyboardFocus(const WlrKeyboardFocus::Enum& focus) noexcept {
 
 void LayerSurfaceBridge::commitState() {
 	if (!this->surface) return;
-	this->surface->commit();
+	if (!this->surface->commit()) return;
 
 	if (auto* window = qobject_cast<QsQuickWindowBase*>(this->parent())) window->requestCommit();
 }
@@ -282,9 +282,10 @@ qs::window::WindowRenderControl* LayerSurface::renderControl() {
 	return window ? window->renderControl() : nullptr;
 }
 
-void LayerSurface::commit() {
+bool LayerSurface::commit() {
 	const auto& p = this->bridge->state;
 	auto& c = this->committed;
+	auto changed = std::exchange(this->firstCommitPending, false);
 
 	if (p.implicitSize != c.implicitSize || p.anchors != c.anchors) {
 		auto size =
@@ -294,10 +295,12 @@ void LayerSurface::commit() {
 		    constrainedSize(c.anchors, QHighDpi::toNativePixels(c.implicitSize, this->qwindow())),
 		    size
 		);
+		changed = true;
 	}
 
 	if (p.anchors != c.anchors) {
 		this->set_anchor(toWaylandAnchors(p.anchors));
+		changed = true;
 	}
 
 	if (p.margins != c.margins) {
@@ -307,23 +310,29 @@ void LayerSurface::commit() {
 		    QHighDpi::toNativePixels(p.margins.bottom, this->qwindow()),
 		    QHighDpi::toNativePixels(p.margins.left, this->qwindow())
 		);
+		changed = true;
 	}
 
 	if (p.layer != c.layer) {
 		this->set_layer(p.layer);
+		changed = true;
 	}
 
 	if (p.exclusiveZone != c.exclusiveZone) {
 		this->set_exclusive_zone(QHighDpi::toNativePixels(p.exclusiveZone, this->qwindow()));
+		changed = true;
 	}
 
 	const auto keyboardFocus = this->keyboardFocus();
 	if (keyboardFocus != c.keyboardFocus) {
 		this->set_keyboard_interactivity(toWaylandKeyboardFocus(keyboardFocus));
+		changed = true;
 	}
 
+	if (!changed) return false;
 	c = p;
 	c.keyboardFocus = keyboardFocus;
+	return true;
 }
 
 // Otherwise the commit carrying the request attaches a buffer of the old size.
