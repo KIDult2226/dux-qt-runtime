@@ -42,6 +42,9 @@ public:
 	LayerSurfaceState state;
 
 	void commitState();
+	void hideSurface();
+	void remapSurface();
+	[[nodiscard]] bool isHidden() const { return this->hidden; }
 	void releaseKeyboardFocus();
 	void withdrawKeyboardFocus();
 
@@ -64,6 +67,7 @@ private:
 	bool mapped = false;
 	// Null if the compositor picked the screen, or if the screen is gone.
 	QPointer<QScreen> mappedScreen;
+	bool hidden = false;
 
 	friend class LayerSurface;
 };
@@ -86,10 +90,13 @@ public:
 	void attachPopup(QtWaylandClient::QWaylandShellSurface* popup) override;
 
 	bool commit();
+	void unmapForHide();
+	void remapForShow();
 	void releaseKeyboardFocus();
 	void withdrawKeyboardFocus();
 
 private:
+	void applyStateToCompositor();
 	void zwlr_layer_surface_v1_configure(quint32 serial, quint32 width, quint32 height) override;
 	void zwlr_layer_surface_v1_closed() override;
 
@@ -110,6 +117,8 @@ private:
 	LayerSurfaceBridge* bridge;
 	bool firstCommitPending = true;
 	bool configured = false;
+	bool unmapped = false;
+	bool surfaceShown = true;
 	QSize size;
 	QSize compositorSize;
 	quint32 prediction = 0;
