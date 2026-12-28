@@ -268,6 +268,10 @@ void LayerSurface::unmapForHide() {
 
 	auto* window = this->window();
 	window->updateExposure();
+	// Drain the last frame callback before unmapping. Otherwise Qt's Wayland
+	// plugin times out the pending callback while hidden and refuses to expose
+	// the window again on remap.
+	window->waitForFrameSync(100);
 	// A null buffer unmaps the layer surface while keeping its role alive,
 	// unlike QWindow::hide() which destroys and recreates the whole surface.
 	window->attach(nullptr, 0, 0);
@@ -292,6 +296,7 @@ void LayerSurface::zwlr_layer_surface_v1_configure(quint32 serial, quint32 width
 	this->compositorSize = QSize(static_cast<qint32>(width), static_cast<qint32>(height));
 	if (!this->configured) {
 		if (!this->surfaceShown) return;
+		const auto remapped = this->unmapped;
 		this->configured = true;
 		this->unmapped = false;
 		this->size = this->compositorSize;
@@ -301,6 +306,9 @@ void LayerSurface::zwlr_layer_surface_v1_configure(quint32 serial, quint32 width
 #else
 		this->window()->updateExposure();
 #endif
+		if (remapped) {
+			if (auto* window = qobject_cast<QsQuickWindowBase*>(this->qwindow())) window->requestCommit();
+		}
 		return;
 	}
 
