@@ -4,6 +4,16 @@ qt_add_library(quickshell-widgets STATIC
 	marginwrapper.cpp
 	textdecorations.cpp
 	textminimap.cpp
+	velocitytracker.hpp
+	velocitytracker.cpp
+	touchresampler.hpp
+	touchresampler.cpp
+	overscroller.hpp
+	overscroller.cpp
+	stretchedgeeffect.hpp
+	stretchedgeeffect.cpp
+	springvalue.hpp
+	springvalue.cpp
 )
 
 qt_add_qml_module(quickshell-widgets
