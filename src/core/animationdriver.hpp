@@ -44,6 +44,7 @@ public:
 	// Real presentation timestamp and refresh interval from wp_presentation_feedback.
 	static void presented(const void* window, qint64 presentedNs, qint64 refreshNs);
 	static void discarded(const void* window);
+	static bool animating();
 
 	// Taken by the render thread before handing a frame back; incubation yields until it is released.
 	static std::shared_ptr<void> holdIncubation();
