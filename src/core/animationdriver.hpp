@@ -41,6 +41,9 @@ public:
 	static void framesDispatched();
 	// A FrameAnimation's frameTime, moved onto the display cadence the current tick was locked to.
 	static double frameDelta(double frameTime);
+	// Real presentation timestamp and refresh interval from wp_presentation_feedback.
+	static void presented(const void* window, qint64 presentedNs, qint64 refreshNs);
+	static void discarded(const void* window);
 
 	// Taken by the render thread before handing a frame back; incubation yields until it is released.
 	static std::shared_ptr<void> holdIncubation();
@@ -77,6 +80,8 @@ private:
 	qint64 offset = 0;
 	qint64 previousOffset = 0;
 	bool skipped = false;
+	// CLOCK_MONOTONIC offset matching timer.nsecsElapsed(), for wp_presentation feedback.
+	qint64 monotonicBase = 0;
 };
 
 } // namespace qs::core

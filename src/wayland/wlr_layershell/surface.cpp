@@ -15,6 +15,7 @@
 #include <qrect.h>
 #include <qsize.h>
 #include <qtenvironmentvariables.h>
+#include <qtimer.h>
 #include <qtversionchecks.h>
 #include <qtypes.h>
 #include <qvariant.h>
@@ -288,7 +289,21 @@ void LayerSurface::unmapForHide() {
 	window->updateExposure();
 	// Drain the last frame callback before unmapping. Otherwise Qt's Wayland
 	// plugin times out the pending callback while hidden and refuses to expose
-	// the window again on remap.
+	// the window again on remap. Do it on the next event loop turn so hiding a
+	// surface never blocks the caller.
+	if (this->unmapPending) return;
+	this->unmapPending = true;
+	const auto generation = ++this->unmapGeneration;
+	QTimer::singleShot(0, this, [this, generation] {
+		if (generation != this->unmapGeneration) return;
+		this->unmapPending = false;
+		if (!this->unmapped || this->surfaceShown) return;
+		this->finishUnmapForHide();
+	});
+}
+
+void LayerSurface::finishUnmapForHide() {
+	auto* window = this->window();
 	window->waitForFrameSync(100);
 	// A null buffer unmaps the layer surface while keeping its role alive,
 	// unlike QWindow::hide() which destroys and recreates the whole surface.
@@ -298,6 +313,11 @@ void LayerSurface::unmapForHide() {
 }
 
 void LayerSurface::remapForShow() {
+	if (this->unmapPending) {
+		this->unmapPending = false;
+		++this->unmapGeneration;
+		this->finishUnmapForHide();
+	}
 	if (!this->unmapped) return;
 	this->surfaceShown = true;
 	this->applyStateToCompositor();

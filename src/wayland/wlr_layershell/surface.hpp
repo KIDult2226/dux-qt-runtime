@@ -91,6 +91,7 @@ public:
 
 	bool commit();
 	void unmapForHide();
+	void finishUnmapForHide();
 	void remapForShow();
 	void releaseKeyboardFocus();
 	void withdrawKeyboardFocus();
@@ -128,6 +129,8 @@ private:
 	QMetaObject::Connection commitConnection;
 	bool keyboardFocusHeld = false;
 	bool awaitingMap = false;
+	bool unmapPending = false;
+	quint64 unmapGeneration = 0;
 	QSize bufferSize;
 	qreal bufferScale = 0;
 

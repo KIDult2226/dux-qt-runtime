@@ -88,8 +88,18 @@ constexpr auto FRAME_SYNC_REFRESHES = 1.5;
 // Refreshes after which a callback is throttled, as for a hidden surface, and not waited for.
 constexpr auto FRAME_SYNC_STALE_REFRESHES = 3;
 // Queued calls a Canvas needs before it paints in a new window; see QQuickCanvasItem::itemChange().
+// Windows without Canvas items draw their first frame immediately.
 constexpr auto FIRST_FRAME_TURNS = 2;
 quint64 FRAME_SERIAL = 0; // NOLINT
+
+bool hasCanvasItems(QQuickItem* item) {
+	if (!item) return false;
+	if (item->inherits("QQuickCanvasItem")) return true;
+	for (auto* child: item->childItems()) {
+		if (hasCanvasItems(child)) return true;
+	}
+	return false;
+}
 
 QS_LOGGING_CATEGORY(logFrame, "quickshell.wayland.rendercontrol.frame", QtWarningMsg);
 
@@ -623,7 +633,9 @@ void WaylandRenderControl::waitForFrame() {
 
 // renderFrame() syncs animation and polish changes in the current frame.
 void WaylandRenderControl::scheduleFrame() {
-	if (this->presentation && !this->requestedAt) this->requestedAt = PresentationTracker::now();
+	if (this->presentation && frameTracingEnabled() && !this->requestedAt) {
+		this->requestedAt = PresentationTracker::now();
+	}
 	if (this->polishing || this->frameQueued) return;
 	if (this->frameInFlight) {
 		this->frameRequested = true;
@@ -686,7 +698,7 @@ bool WaylandRenderControl::eventFilter(QObject* watched, QEvent* event) {
 	case QEvent::MouseMove:
 	case QEvent::Wheel:
 	case QEvent::TouchBegin:
-		if (this->presentation) this->inputAt = PresentationTracker::now();
+		if (this->presentation && frameTracingEnabled()) this->inputAt = PresentationTracker::now();
 		break;
 	case QEvent::UpdateRequest:
 		this->awaitingSince = 0;
@@ -731,7 +743,7 @@ bool WaylandRenderControl::initializeScene() {
 	auto* base = qobject_cast<QsQuickWindowBase*>(window);
 	if (!this->tracker && base) this->tracker = new qs::window::WindowDamageTracker(base);
 
-	if (!this->presentation && frameTracingEnabled()) {
+	if (!this->presentation) {
 		this->presentation = std::make_unique<PresentationTracker>();
 	}
 
@@ -832,10 +844,13 @@ void WaylandRenderControl::renderFrame() {
 	// Allow the first frame with updates disabled; see QSGThreadedRenderLoop::handleExposure().
 	if (this->presented && !QQuickWindowPrivate::get(window)->updatesEnabled) return;
 	// Drawn sooner, the first frame shows the window's Canvas items empty.
-	if (!this->presented && this->firstFrameTurns < FIRST_FRAME_TURNS) {
-		++this->firstFrameTurns;
-		this->queueFrame();
-		return;
+	if (!this->presented) {
+		const auto turns = hasCanvasItems(window->contentItem()) ? FIRST_FRAME_TURNS : 0;
+		if (this->firstFrameTurns < turns) {
+			++this->firstFrameTurns;
+			this->queueFrame();
+			return;
+		}
 	}
 	auto* waylandWindow = dynamic_cast<QtWaylandClient::QWaylandWindow*>(window->handle());
 	if (!waylandWindow) return;
@@ -1223,8 +1238,13 @@ bool WaylandRenderControl::commitFrame(
 ) {
 	PresentationFeedback* feedback = nullptr;
 	if (this->presentation) {
-		feedback = this->presentation
-		               ->track(waylandWindow->surface(), frame.serial, frame.requested, frame.input);
+		feedback = this->presentation->track(
+		    waylandWindow->surface(),
+		    this->window(),
+		    frame.serial,
+		    frame.requested,
+		    frame.input
+		);
 	}
 
 	this->reportOpaqueRegion(waylandWindow, false);

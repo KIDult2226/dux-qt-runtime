@@ -7,6 +7,8 @@
 #include <limits>
 #include <memory>
 #include <utility>
+// NOLINTNEXTLINE(modernize-deprecated-headers)
+#include <time.h>
 
 #include <private/qsgrenderloop_p.h>
 #include <qabstractanimation.h>
@@ -27,6 +29,12 @@ std::atomic<bool> INCUBATING = false;   // NOLINT
 std::atomic<int> UNCOMMITTED = 0;       // NOLINT
 constexpr qint64 NS_PER_MS = 1000000;
 constexpr std::int64_t FORCED_SLICE_DIVISOR = 3;
+
+qint64 monotonicNow() {
+	timespec time {};
+	clock_gettime(CLOCK_MONOTONIC, &time); // NOLINT(misc-include-cleaner)
+	return static_cast<qint64>(time.tv_sec) * 1000000000 + time.tv_nsec;
+}
 
 std::int64_t periodOf(double refreshRate) {
 	const auto rate = std::isfinite(refreshRate) && refreshRate > 0 ? refreshRate : 60;
@@ -109,6 +117,16 @@ double FrameAnimationDriver::frameDelta(double frameTime) {
 	return std::max(0.0, frameTime + correction);
 }
 
+void FrameAnimationDriver::presented(const void* window, qint64 presentedNs, qint64 refreshNs) {
+	if (!DRIVER) return;
+	DRIVER->phase.presented(window, presentedNs - DRIVER->monotonicBase, refreshNs);
+}
+
+void FrameAnimationDriver::discarded(const void* window) {
+	if (!DRIVER) return;
+	DRIVER->phase.discarded(window);
+}
+
 void FrameAnimationDriver::framesDispatched() {
 	if (DRIVER) emit DRIVER->betweenFrames();
 }
@@ -149,6 +167,7 @@ std::chrono::nanoseconds FrameAnimationDriver::incubationWake() {
 
 FrameAnimationDriver::FrameAnimationDriver() {
 	this->timer.start();
+	this->monotonicBase = monotonicNow() - this->timer.nsecsElapsed();
 	this->fallback.setTimerType(Qt::PreciseTimer);
 	this->fallback.setSingleShot(true);
 	QObject::connect(
@@ -217,8 +236,9 @@ void FrameAnimationDriver::advance() {
 	this->skipped = !this->clock.sample(now);
 	if (!this->skipped) {
 		// QUnifiedTimer skips a tick whose millisecond did not move, and a frame with nothing
-		// to draw commits no buffer, which ends the frame callback chain.
-		const auto next = this->startTime + (this->elapsed() + 1) * NS_PER_MS;
+		// to draw commits no buffer, which ends the frame callback chain. Keep the guard in
+		// nanoseconds so it does not quantize the locked frame time to a whole millisecond.
+		const auto next = this->frameTime + NS_PER_MS;
 		this->previousOffset = this->offset;
 		this->frameTime = std::max(locked, next);
 		this->offset = this->frameTime - now;
@@ -228,10 +248,14 @@ void FrameAnimationDriver::advance() {
 	this->armFallback();
 }
 
-// Constant between advances, like the vsync time of Qt's own driver.
+// Constant between advances, like the vsync time of Qt's own driver. Qt's animation API is
+// whole milliseconds, so round to the nearest one rather than truncating the fractional
+// frame time (at 120Hz truncation leaves a repeating 8,8,9 ms beat). Fractional timing for
+// smooth animations goes through frameDelta(), which reads the locked nanosecond frameTime.
 qint64 FrameAnimationDriver::elapsed() const {
 	if (!this->isRunning()) return 0;
-	return (this->frameTime - this->startTime) / NS_PER_MS;
+	const auto elapsedNs = std::max<qint64>(0, this->frameTime - this->startTime);
+	return (elapsedNs + NS_PER_MS / 2) / NS_PER_MS;
 }
 
 } // namespace qs::core

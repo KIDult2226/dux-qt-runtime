@@ -5,32 +5,42 @@
 
 #include <qlogging.h>
 #include <qloggingcategory.h>
+#include <qpointer.h>
 #include <qtclasshelpermacros.h>
 #include <qtypes.h>
 #include <qwayland-presentation-time.h>
 #include <qwaylandclientextension.h>
+#include <qwindow.h>
 #include <wayland-client-protocol.h>
 #include <wayland-presentation-time-client-protocol.h>
 
+#include "../core/animationdriver.hpp"
 #include "../core/logcat.hpp"
 
 namespace qs::wayland::render {
 
 namespace {
 QS_LOGGING_CATEGORY(logPresentation, "quickshell.wayland.rendercontrol.presentation", QtWarningMsg);
+
+bool frameTracingEnabled() {
+	static const bool enabled = qEnvironmentVariableIsSet("QS_FRAME_TRACE");
+	return enabled;
 }
+} // namespace
 
 class PresentationFeedback: public QtWayland::wp_presentation_feedback {
 public:
 	PresentationFeedback(
 	    PresentationTracker* owner,
 	    struct ::wp_presentation_feedback* feedback,
+	    QWindow* window,
 	    quint64 frame,
 	    qint64 requested,
 	    qint64 input
 	)
 	    : QtWayland::wp_presentation_feedback(feedback)
 	    , owner(owner)
+	    , window(window)
 	    , frame(frame)
 	    , requested(requested)
 	    , input(input) {}
@@ -53,24 +63,36 @@ protected:
 	) override {
 		const auto seconds = (static_cast<quint64>(secondsHi) << 32U) | secondsLo;
 		const auto presented = static_cast<qint64>(seconds * 1000000000 + nanoseconds);
-		const auto elapsedUs = [this, presented](qint64 since) {
-			return this->owner->monotonic && since ? (presented - since) / 1000 : -1;
-		};
 
-		qCDebug(logPresentation) << "frame" << this->frame << "presented_ns" << presented
-		                         << "refresh_ns" << refresh << "request_to_present_us"
-		                         << elapsedUs(this->requested) << "input_to_present_us"
-		                         << elapsedUs(this->input) << "flags" << flags;
+		if (this->owner->monotonic && this->window) {
+			qs::core::FrameAnimationDriver::presented(this->window, presented, refresh);
+		}
+
+		if (frameTracingEnabled()) {
+			const auto elapsedUs = [this, presented](qint64 since) {
+				return this->owner->monotonic && since ? (presented - since) / 1000 : -1;
+			};
+			qCDebug(logPresentation) << "frame" << this->frame << "presented_ns" << presented
+			                         << "refresh_ns" << refresh << "request_to_present_us"
+			                         << elapsedUs(this->requested) << "input_to_present_us"
+			                         << elapsedUs(this->input) << "flags" << flags;
+		}
 		delete this;
 	}
 
 	void wp_presentation_feedback_discarded() override {
-		qCDebug(logPresentation) << "frame" << this->frame << "discarded";
+		if (this->owner->monotonic && this->window) {
+			qs::core::FrameAnimationDriver::discarded(this->window);
+		}
+		if (frameTracingEnabled()) {
+			qCDebug(logPresentation) << "frame" << this->frame << "discarded";
+		}
 		delete this;
 	}
 
 private:
 	PresentationTracker* owner;
+	QPointer<QWindow> window;
 	quint64 frame;
 	qint64 requested;
 	qint64 input;
@@ -95,10 +117,16 @@ void PresentationTracker::wp_presentation_clock_id(uint32_t clockId) {
 	this->monotonic = clockId == CLOCK_MONOTONIC;
 }
 
-PresentationFeedback*
-PresentationTracker::track(wl_surface* surface, quint64 frame, qint64 requested, qint64 input) {
+PresentationFeedback* PresentationTracker::track(
+    wl_surface* surface,
+    QWindow* window,
+    quint64 frame,
+    qint64 requested,
+    qint64 input
+) {
 	if (!this->isActive() || !surface || this->pending.size() >= 64) return nullptr;
-	auto* feedback = new PresentationFeedback(this, this->feedback(surface), frame, requested, input);
+	auto* feedback =
+	    new PresentationFeedback(this, this->feedback(surface), window, frame, requested, input);
 	this->pending.insert(feedback);
 	return feedback;
 }

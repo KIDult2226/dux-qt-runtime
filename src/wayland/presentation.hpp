@@ -4,6 +4,7 @@
 
 #include <qset.h>
 #include <qtclasshelpermacros.h>
+#include <qwindow.h>
 #include <qtmetamacros.h>
 #include <qtypes.h>
 #include <qwayland-presentation-time.h>
@@ -24,7 +25,8 @@ public:
 	~PresentationTracker() override;
 	Q_DISABLE_COPY_MOVE(PresentationTracker);
 
-	PresentationFeedback* track(wl_surface* surface, quint64 frame, qint64 requested, qint64 input);
+	PresentationFeedback*
+	track(wl_surface* surface, QWindow* window, quint64 frame, qint64 requested, qint64 input);
 	static void cancel(PresentationFeedback* feedback);
 	static qint64 now();
 

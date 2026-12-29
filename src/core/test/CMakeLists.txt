@@ -11,6 +11,7 @@ qs_test(stacklist stacklist.cpp)
 qs_test(objectmodel objectmodel.cpp)
 qs_test(lazyloader lazyloader.cpp)
 qs_test(region region.cpp)
+qs_test(framephase framephase.cpp)
 qs_test(toolsupport toolsupport.cpp)
 qs_test(icontheme icontheme.cpp)
 # Exercise the icon provider at a device pixel ratio above 1, and without the desktop's own icon engine.
