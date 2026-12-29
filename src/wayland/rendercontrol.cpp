@@ -1237,7 +1237,9 @@ bool WaylandRenderControl::commitFrame(
     QtWaylandClient::QWaylandWindow* waylandWindow
 ) {
 	PresentationFeedback* feedback = nullptr;
-	if (this->presentation) {
+	// Static windows do not need feedback; only animated frames feed the phase lock.
+	if (this->presentation
+	    && (frameTracingEnabled() || qs::core::FrameAnimationDriver::animating())) {
 		feedback = this->presentation->track(
 		    waylandWindow->surface(),
 		    this->window(),

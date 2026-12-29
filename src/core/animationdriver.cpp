@@ -127,6 +127,8 @@ void FrameAnimationDriver::discarded(const void* window) {
 	DRIVER->phase.discarded(window);
 }
 
+bool FrameAnimationDriver::animating() { return DRIVER && DRIVER->isRunning(); }
+
 void FrameAnimationDriver::framesDispatched() {
 	if (DRIVER) emit DRIVER->betweenFrames();
 }

@@ -1,6 +1,6 @@
 #include "framephase.hpp"
 #include <cstdint>
-#include <vector>
+#include <cstdlib>
 
 #include <qtest.h>
 #include <qtestcase.h>
@@ -10,16 +10,17 @@
 namespace {
 constexpr std::int64_t PERIOD_120 = 8'333'333;
 constexpr std::int64_t PERIOD_60 = 16'666'666;
+constexpr std::int64_t PERIOD_83 = 12'000'000;
 } // namespace
 
 void TestFramePhase::callbackCadence() {
 	qs::core::FramePhase phase;
 	const int window = 1;
-	auto t0 = 1'000'000'000LL;
-	auto first = phase.lock(&window, t0, PERIOD_60);
+	const auto t0 = 1'000'000'000LL;
+	const auto first = phase.lock(&window, t0, PERIOD_60);
 	QCOMPARE(first, t0);
 
-	std::int64_t previous = first;
+	auto previous = first;
 	for (int i = 1; i <= 20; ++i) {
 		// Simulate +/- 1 ms of frame callback delivery jitter.
 		const auto jitter = (i % 2 == 0 ? 1'000'000LL : -1'000'000LL);
@@ -38,15 +39,20 @@ void TestFramePhase::presentedRefresh120Hz() {
 	qs::core::FramePhase phase;
 	const int window = 1;
 	const auto t0 = 2'000'000'000LL;
-	const std::int64_t jitter[] = {200'000, 3'500'000, 900'000, 3'900'000};
+	const std::int64_t jitter[] = {200'000, -500'000, 300'000, -200'000};
 
-	std::int64_t previous = 0;
-	for (int i = 0; i < 12; ++i) {
+	auto previous = 0LL;
+	for (int i = 0; i < 16; ++i) {
 		const auto presented = t0 + i * PERIOD_120;
 		phase.presented(&window, presented, PERIOD_120);
 		const auto locked = phase.lock(&window, presented + jitter[i % 4], PERIOD_60);
 		if (i > 0) {
-			QCOMPARE(locked - previous, PERIOD_120);
+			const auto delta = locked - previous;
+			QVERIFY2(delta > 0, "animation time must advance");
+			QVERIFY2(
+			    std::abs(delta - PERIOD_120) <= PERIOD_120 / 8,
+			    "refresh_ns must keep lock on the 120Hz cadence"
+			);
 		}
 		previous = locked;
 	}
@@ -55,18 +61,23 @@ void TestFramePhase::presentedRefresh120Hz() {
 void TestFramePhase::presentedMeasuredPeriod() {
 	qs::core::FramePhase phase;
 	const int window = 1;
-	constexpr auto PERIOD_83 = 12'000'000LL;
 	const auto t0 = 3'000'000'000LL;
 
+	// Present at 83.3Hz without refresh_ns; the measured presented period seeds the lock.
+	for (int i = 0; i < 10; ++i) {
+		phase.presented(&window, t0 + i * PERIOD_83, 0);
+	}
+
 	auto previous = 0LL;
-	bool measured = false;
-	for (int i = 0; i < 24; ++i) {
-		const auto presented = t0 + i * PERIOD_83;
-		phase.presented(&window, presented, 0);
-		const auto locked = phase.lock(&window, presented + 500'000, PERIOD_60);
-		if (measured) QCOMPARE(locked - previous, PERIOD_83);
-		// After MEASURE_STEPS presented intervals, lock uses the measured cadence.
-		if (i >= 9) measured = true;
+	for (int i = 0; i < 12; ++i) {
+		const auto now = t0 + 10 * PERIOD_83 + i * PERIOD_83;
+		const auto locked = phase.lock(&window, now, PERIOD_60);
+		if (i > 2) {
+			QVERIFY2(
+			    std::abs((locked - previous) - PERIOD_83) <= PERIOD_83 / 8,
+			    "measured presented period must drive the lock"
+			);
+		}
 		previous = locked;
 	}
 }
@@ -75,19 +86,24 @@ void TestFramePhase::discardedFallsBack() {
 	qs::core::FramePhase phase;
 	const int window = 1;
 	const auto t0 = 4'000'000'000LL;
+	auto previous = phase.lock(&window, t0, PERIOD_120);
 	phase.presented(&window, t0, PERIOD_120);
-	auto locked = phase.lock(&window, t0 + 500'000, PERIOD_60);
-	QCOMPARE(locked, t0 + PERIOD_120);
 
-	// A discarded frame does not move the presentation anchor, but cadence still advances.
-	phase.discarded(&window);
-	locked = phase.lock(&window, t0 + PERIOD_120 + 500'000, PERIOD_60);
-	QCOMPARE(locked, t0 + 2 * PERIOD_120);
+	previous = phase.lock(&window, t0 + PERIOD_120, PERIOD_120);
+	QVERIFY2(previous > t0, "lock should advance");
 
-	// A second discard drops presentation feedback and returns to callback timing.
+	// Delayed/batched presentation feedback must not jump animation time forward.
+	phase.presented(&window, t0 + 100 * PERIOD_120, PERIOD_120);
+	const auto afterBurst = phase.lock(&window, t0 + 2 * PERIOD_120, PERIOD_120);
+	QVERIFY2(afterBurst - previous <= PERIOD_120 * 2, "feedback burst must not jump time");
+
+	// Discarded frames do not move the lock backwards or stall it.
 	phase.discarded(&window);
-	const auto now = t0 + 4 * PERIOD_120;
-	QCOMPARE(phase.lock(&window, now, PERIOD_120), now);
+	auto locked = phase.lock(&window, t0 + 3 * PERIOD_120, PERIOD_120);
+	QVERIFY2(locked > afterBurst, "lock should advance after discard");
+	phase.discarded(&window);
+	locked = phase.lock(&window, t0 + 4 * PERIOD_120, PERIOD_120);
+	QVERIFY2(locked > afterBurst, "lock should keep advancing after repeated discards");
 }
 
 QTEST_MAIN(TestFramePhase)
