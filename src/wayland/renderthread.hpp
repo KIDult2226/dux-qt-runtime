@@ -12,6 +12,7 @@
 #include <qpointer.h>
 #include <qquickwindow.h>
 #include <qscreen.h>
+#include <qstring.h>
 #include <qsurfaceformat.h>
 #include <qtclasshelpermacros.h>
 #include <qthread.h>
@@ -69,6 +70,7 @@ private:
 	void sweep();
 
 	QSurfaceFormat format;
+	QString pipelineCachePath;
 	QPointer<QScreen> screen;
 	QList<QQuickWindow*> windows;
 	QThread renderThread;

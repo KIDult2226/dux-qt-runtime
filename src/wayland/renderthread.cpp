@@ -11,12 +11,14 @@
 #include <qabstractanimation.h>
 #include <qcontainerfwd.h>
 #include <qcoreapplication.h>
+#include <qfile.h>
 #include <qlist.h>
 #include <qnamespace.h>
 #include <qobjectdefs.h>
 #include <qopenglcontext.h>
 #include <qquickgraphicsconfiguration.h>
 #include <qquickwindow.h>
+#include <qsavefile.h>
 #include <qsgrendererinterface.h>
 #include <qsize.h>
 #include <qstring.h>
@@ -29,15 +31,35 @@
 #include <rhi/qrhi.h>
 #include <rhi/qrhi_platform.h>
 
+#include "../core/paths.hpp"
+
 namespace qs::wayland::render {
 
 namespace {
+
+constexpr qint64 MAX_CACHE_SIZE = 32 * 1024 * 1024;
+
+void loadPipelineCache(QRhi* device, const QString& path) {
+	if (!device || !device->isFeatureSupported(QRhi::PipelineCacheDataLoadSave)) return;
+	QFile file(path);
+	if (!file.open(QIODevice::ReadOnly) || file.size() > MAX_CACHE_SIZE) return;
+	const auto data = file.read(MAX_CACHE_SIZE);
+	if (!data.isEmpty() && file.error() == QFile::NoError) device->setPipelineCacheData(data);
+}
+
+void savePipelineCache(QRhi* device, const QString& path) {
+	if (!device || !device->isFeatureSupported(QRhi::PipelineCacheDataLoadSave)) return;
+	const auto data = device->pipelineCacheData();
+	if (data.isEmpty() || data.size() > MAX_CACHE_SIZE) return;
+	QSaveFile file(path);
+	if (file.open(QIODevice::WriteOnly) && file.write(data) == data.size()) file.commit();
+}
 
 QRhi* createGlesDevice(const QSurfaceFormat& format, QOffscreenSurface* surface) {
 	QRhiGles2InitParams params;
 	params.format = format;
 	params.fallbackSurface = surface;
-	return QRhi::create(QRhi::OpenGLES2, &params);
+	return QRhi::create(QRhi::OpenGLES2, &params, QRhi::EnablePipelineCacheDataSave);
 }
 
 QRhi* createVulkanDevice(QVulkanInstance* instance, const QByteArrayList& extensions) {
@@ -46,7 +68,7 @@ QRhi* createVulkanDevice(QVulkanInstance* instance, const QByteArrayList& extens
 	QRhiVulkanInitParams params;
 	params.inst = instance;
 	params.deviceExtensions = extensions;
-	return QRhi::create(QRhi::Vulkan, &params);
+	return QRhi::create(QRhi::Vulkan, &params, QRhi::EnablePipelineCacheDataSave);
 }
 
 // Leaked so no static destructor ends a thread; acquire() empties it as the application quits.
@@ -234,9 +256,13 @@ RenderThread::RenderThread(QQuickWindow* window)
 		this->worker.moveToThread(&this->renderThread);
 		this->renderThread.start();
 	}
+	this->pipelineCachePath = QsPaths::instance()->shellCacheDir().filePath(
+	    vulkan ? QStringLiteral("rhi-vulkan.cache") : QStringLiteral("rhi-gles.cache")
+	);
 	this->invoke([this, vulkan, instance, extensions] {
 		if (vulkan) this->device.reset(createVulkanDevice(instance, extensions));
 		else this->device.reset(createGlesDevice(this->format, this->surface.get()));
+		loadPipelineCache(this->device.get(), this->pipelineCachePath);
 		if (!vulkan && this->device) this->createParking();
 
 		// Qt's default driver steps this thread's animators on a 16 ms timer, not per frame.
@@ -265,6 +291,7 @@ RenderThread::~RenderThread() {
 		this->parking.reset();
 		this->parkingPass.reset();
 		this->parkingTexture.reset();
+		if (!this->deviceLost()) savePipelineCache(this->device.get(), this->pipelineCachePath);
 		this->device.reset();
 		this->worker.moveToThread(QCoreApplication::instance()->thread());
 	});
