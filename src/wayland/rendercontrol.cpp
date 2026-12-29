@@ -7,6 +7,7 @@
 #include <utility>
 
 #include <libdrm/drm_fourcc.h>
+#include <private/qhighdpiscaling_p.h>
 #include <private/qquickitem_p.h>
 #include <private/qquickrendercontrol_p.h>
 #include <private/qquicktext_p.h>
@@ -15,6 +16,7 @@
 #include <private/qwaylandabstractdecoration_p.h>
 #include <private/qwaylandbuffer_p.h>
 #include <private/qwaylanddisplay_p.h>
+#include <private/qwaylandsurface_p.h>
 #include <private/qwaylandwindow_p.h>
 #include <qcoreapplication.h>
 #include <qcoreevent.h>
@@ -1185,6 +1187,36 @@ void WaylandRenderControl::completeFrame(const std::shared_ptr<Frame>& frame) {
 	}
 }
 
+// Qt can set geometry before wl_surface exists. Repeat its opaque hint on our commit path.
+void WaylandRenderControl::reportOpaqueRegion(QtWaylandClient::QWaylandWindow* window, bool pixel) {
+	auto* surface = window->waylandSurface();
+	if (!surface || !window->wlSurface()) return;
+
+	QRect bounds;
+	QRegion mask;
+	if (!pixel && this->window()->requestedFormat().alphaBufferSize() == 0) {
+		// Geometry and decoration margins are already in surface coordinates.
+		const auto margins = window->clientSideMargins();
+		bounds = QRect(QPoint(margins.left(), margins.top()), window->geometry().size());
+		mask = QHighDpi::toNativeLocalRegion(this->window()->mask(), this->window());
+	}
+	if (this->opaqueSurface == surface && this->opaqueBounds == bounds && this->opaqueMask == mask)
+		return;
+
+	if (bounds.isEmpty()) {
+		wl_surface_set_opaque_region(window->wlSurface(), nullptr);
+	} else {
+		const auto region = mask.isEmpty() ? QRegion(bounds) : mask.translated(bounds.topLeft()) & bounds;
+		auto* native = window->display()->createRegion(region);
+		if (!native) return;
+		wl_surface_set_opaque_region(window->wlSurface(), native);
+		wl_region_destroy(native);
+	}
+	this->opaqueSurface = surface;
+	this->opaqueBounds = bounds;
+	this->opaqueMask = mask;
+}
+
 bool WaylandRenderControl::commitFrame(
     const Frame& frame,
     QtWaylandClient::QWaylandWindow* waylandWindow
@@ -1195,6 +1227,7 @@ bool WaylandRenderControl::commitFrame(
 		               ->track(waylandWindow->surface(), frame.serial, frame.requested, frame.input);
 	}
 
+	this->reportOpaqueRegion(waylandWindow, false);
 	auto ref = WlBufferRef(frame.buffer->buffer->buffer(), frame.surfaceSize);
 	// QWaylandWindow::commit() takes surface coordinates, the damage is in logical ones.
 	const auto surfaceScale = frame.pixelRatio / frame.scale;
@@ -1255,6 +1288,7 @@ void WaylandRenderControl::commitPixel(QtWaylandClient::QWaylandWindow* waylandW
 		this->trimTimer.start(TRIM_DELAY);
 	}
 
+	this->reportOpaqueRegion(waylandWindow, true);
 	auto ref = WlBufferRef(this->pixel->buffer(), this->pixel->size());
 	waylandWindow->safeCommit(&ref, QRect(QPoint(), ref.size()));
 	QQuickWindowPrivate::get(this->window())->fireFrameSwapped();
@@ -1287,6 +1321,7 @@ void WaylandRenderControl::commitWithoutFrame() {
 	this->commitRequested = false;
 
 	if (auto* window = dynamic_cast<QtWaylandClient::QWaylandWindow*>(this->window()->handle())) {
+		this->reportOpaqueRegion(window, this->pixelAttached);
 		window->commit();
 		emit this->committed(false);
 	}

@@ -13,6 +13,7 @@
 #include <qquickwindow.h>
 #include <qscreen.h>
 #include <qset.h>
+#include <qstring.h>
 #include <qsurfaceformat.h>
 #include <qtclasshelpermacros.h>
 #include <qthread.h>
@@ -84,6 +85,7 @@ private:
 	bool fontsPruned = false;
 
 	QSurfaceFormat format;
+	QString pipelineCachePath;
 	QPointer<QScreen> screen;
 	QList<QQuickWindow*> windows;
 	QThread renderThread;

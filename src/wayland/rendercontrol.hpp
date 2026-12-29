@@ -14,6 +14,7 @@
 #include <qpoint.h>
 #include <qpointer.h>
 #include <qquickwindow.h>
+#include <qrect.h>
 #include <qregion.h>
 #include <qscreen.h>
 #include <qsemaphore.h>
@@ -41,6 +42,7 @@ class WlShmTarget;
 
 namespace QtWaylandClient { // NOLINT(readability-identifier-naming)
 class QWaylandWindow;
+class QWaylandSurface;
 }
 
 namespace qs::wayland::render {
@@ -239,6 +241,7 @@ private:
 	void completeFrame(const std::shared_ptr<Frame>& frame);
 	bool commitFrame(const Frame& frame, QtWaylandClient::QWaylandWindow* waylandWindow);
 	void skipFrame();
+	void reportOpaqueRegion(QtWaylandClient::QWaylandWindow* window, bool pixel);
 	void commitWithoutFrame();
 	QRhiRenderTarget* decorationTarget(QSize size, QRhiTexture::Format format);
 	bool drawDecoration(const QImage& image, SurfaceBuffer* buffer, QPoint offset);
@@ -260,6 +263,9 @@ private:
 	QSocketNotifier fenceNotifier {QSocketNotifier::Read};
 	std::shared_ptr<Frame> pendingFrame;
 	bool bufferAwaited = false;
+	QPointer<QtWaylandClient::QWaylandSurface> opaqueSurface;
+	QRect opaqueBounds;
+	QRegion opaqueMask;
 	bool pixelAttached = false;
 	bool commitRequested = false;
 	bool presented = false;
