@@ -84,7 +84,7 @@ class DesktopEntry: public QObject {
 	Q_PROPERTY(QVector<QString> categories READ default WRITE default NOTIFY categoriesChanged BINDABLE bindableCategories);
 	Q_PROPERTY(QVector<QString> keywords READ default WRITE default NOTIFY keywordsChanged BINDABLE bindableKeywords);
 	// clang-format on
-	Q_PROPERTY(QVector<DesktopAction*> actions READ actions CONSTANT);
+	Q_PROPERTY(QVector<DesktopAction*> actions READ actions NOTIFY actionsChanged);
 	QML_ELEMENT;
 	QML_UNCREATABLE("DesktopEntry instances must be retrieved from DesktopEntries");
 
@@ -107,7 +107,6 @@ public:
 	/// ```
 	Q_INVOKABLE void execute() const;
 
-	[[nodiscard]] bool isValid() const;
 	[[nodiscard]] QVector<DesktopAction*> actions() const;
 
 	[[nodiscard]] QBindable<QString> bindableName() const { return &this->bName; }
@@ -144,6 +143,7 @@ signals:
 	void runInTerminalChanged();
 	void categoriesChanged();
 	void keywordsChanged();
+	void actionsChanged();
 
 public:
 	QString mId;
@@ -265,6 +265,8 @@ public:
 	static const QStringList& desktopPaths();
 
 signals:
+	// Sent after every scan, before any entry changes and bindings look for its icon.
+	void aboutToUpdate();
 	void applicationsChanged();
 
 private slots:

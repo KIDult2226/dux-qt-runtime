@@ -88,6 +88,9 @@ public:
 	[[nodiscard]] virtual bool isCompatible(const WlBufferRequest& request) const = 0;
 	[[nodiscard]] operator bool() const { return this->buffer(); }
 
+	// True if a CopyFence can tell when copies of the buffer are done.
+	[[nodiscard]] virtual bool copyFences() const { return false; }
+
 	// Must be called from render thread.
 	[[nodiscard]] virtual WlBufferQSGTexture* createQsgTexture(QQuickWindow* window) const = 0;
 	// Returns a pollable fd, owned by the caller, that reads once the GPU has drawn the frame
@@ -109,20 +112,37 @@ public:
 	[[nodiscard]] WlBuffer*
 	createBackbuffer(const WlBufferRequest& request, bool* newBuffer = nullptr);
 
-	void swapBuffers() { this->presentSecondBuffer = !this->presentSecondBuffer; }
+	void swapBuffers();
+
+	// While true, frames are captured into the frontbuffer again and there is no second one. Only
+	// for a frontbuffer that is displayed through a copy, once the copy is done. The next
+	// swapBuffers() resets it.
+	void setReuseFrontbuffer(bool reuse) { this->reuseFrontbuffer = reuse; }
+
+	// True if the compositor may be drawing into the frontbuffer, which must not be read then.
+	[[nodiscard]] bool isLent() const { return this->lent; }
+	// Call when the compositor has dropped the capture into the frontbuffer.
+	void takeBackFrontbuffer();
 
 	[[nodiscard]] WlBuffer* backbuffer() const {
-		return this->presentSecondBuffer ? this->buffer1.get() : this->buffer2.get();
+		return this->presentSecondBuffer != this->inPlace ? this->buffer1.get() : this->buffer2.get();
 	}
 
 	[[nodiscard]] WlBuffer* frontbuffer() const {
 		return this->presentSecondBuffer ? this->buffer2.get() : this->buffer1.get();
 	}
 
+	// If the backbuffer is the frontbuffer, which already has the last frame's content.
+	[[nodiscard]] bool isInPlace() const { return this->inPlace; }
+
 private:
 	std::unique_ptr<WlBuffer> buffer1;
 	std::unique_ptr<WlBuffer> buffer2;
+	uint64_t frame = 0;
 	bool presentSecondBuffer = false;
+	bool reuseFrontbuffer = false;
+	bool inPlace = false;
+	bool lent = false;
 
 	friend class WlBufferQSGDisplayNode;
 };
@@ -139,6 +159,8 @@ public:
 	void initWindow(QQuickWindow* window);
 	// True when render formats work, or cannot be known before a window exists.
 	[[nodiscard]] bool initWithoutWindow();
+	// Whether the renderer that failed initWithoutWindow() draws on the CPU.
+	[[nodiscard]] bool softwareRendering() const;
 	[[nodiscard]] bool isReady() const;
 	[[nodiscard]] WlBuffer* createBuffer(const WlBufferRequest& request);
 

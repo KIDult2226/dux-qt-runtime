@@ -9,6 +9,7 @@
 
 #include "../core/animationdriver.hpp"
 #include "../core/logcat.hpp"
+#include "glyphcache.hpp"
 
 namespace qs::window {
 
@@ -21,6 +22,11 @@ bool ENABLED = false;                        // NOLINT
 bool supported() {
 	if (!FACTORY || !USABLE) {
 		qCInfo(logRenderControl) << "Render control is unavailable on this platform.";
+		return false;
+	}
+
+	if (!usesDefaultRenderer()) {
+		qCInfo(logRenderControl) << "Render control is unavailable with another scene graph backend.";
 		return false;
 	}
 

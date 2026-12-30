@@ -31,7 +31,10 @@ PolkitAgentImpl::PolkitAgentImpl(PolkitAgent* agent)
 	qs_polkit_agent_register(this->listener.get(), utf8Path.constData());
 }
 
-PolkitAgentImpl::~PolkitAgentImpl() { this->cancelAllRequests("PolkitAgent is being destroyed"); }
+PolkitAgentImpl::~PolkitAgentImpl() {
+	this->cancelAllRequests("PolkitAgent is being destroyed");
+	qs_polkit_agent_detach(this->listener.get());
+}
 
 void PolkitAgentImpl::cancelAllRequests(const QString& reason) {
 	for (; !this->queuedRequests.empty(); this->queuedRequests.pop_back()) {
@@ -48,8 +51,6 @@ void PolkitAgentImpl::cancelAllRequests(const QString& reason) {
 		flow->cancelAuthenticationRequest();
 		flow->deleteLater();
 	}
-
-	if (this->bIsRegistered.value()) qs_polkit_agent_unregister(this->listener.get());
 }
 
 PolkitAgentImpl* PolkitAgentImpl::tryGetOrCreate(PolkitAgent* agent) {
@@ -72,6 +73,8 @@ PolkitAgentImpl* PolkitAgentImpl::tryTakeoverOrCreate(PolkitAgent* agent) {
 	if (prevGen == myGen) return nullptr;
 
 	qCDebug(logPolkit) << "taking over listener from previous generation";
+	// The new agent was not told about them, so nobody would answer, and later ones would wait.
+	instance->cancelAllRequests("PolkitAgent was reloaded");
 	instance->qmlAgent = agent;
 	instance->setPath(agent->path());
 
@@ -103,14 +106,16 @@ void PolkitAgentImpl::registerComplete(bool success) {
 	else qCWarning(logPolkit) << "failed to register listener on path" << this->qmlAgent->path();
 }
 
+void PolkitAgentImpl::registrationLost() {
+	// The next polkitd doesn't know them, so not even the right password would help.
+	this->cancelAllRequests("PolKit went away");
+}
+
 void PolkitAgentImpl::initiateAuthentication(AuthRequest* request) {
 	qCDebug(logPolkit) << "incoming authentication request for action" << request->actionId;
 
 	this->queuedRequests.emplace_back(request);
-
-	if (this->queuedRequests.size() == 1) {
-		this->activateAuthenticationRequest();
-	}
+	this->activateAuthenticationRequest();
 }
 
 void PolkitAgentImpl::cancelAuthentication(AuthRequest* request) {
@@ -132,51 +137,54 @@ void PolkitAgentImpl::cancelAuthentication(AuthRequest* request) {
 }
 
 void PolkitAgentImpl::activateAuthenticationRequest() {
-	if (this->queuedRequests.empty()) return;
+	while (!this->bActiveFlow.value() && !this->queuedRequests.empty()) {
+		AuthRequest* req = this->queuedRequests.front();
+		this->queuedRequests.pop_front();
+		qCDebug(logPolkit) << "activating authentication request for action" << req->actionId;
 
-	AuthRequest* req = this->queuedRequests.front();
-	this->queuedRequests.pop_front();
-	qCDebug(logPolkit) << "activating authentication request for action" << req->actionId
-	                   << ", cookie: " << req->cookie;
+		QList<Identity*> identities;
+		for (auto& identity: req->identities) {
+			auto* obj = Identity::fromPolkitIdentity(identity);
+			if (obj) identities.append(obj);
+		}
+		if (identities.isEmpty()) {
+			qCWarning(
+			    logPolkit
+			) << "no supported identities available for authentication request, cancelling.";
+			req->cancel("Error requesting authentication: no supported identities available.");
+			delete req;
+			continue;
+		}
 
-	QList<Identity*> identities;
-	for (auto& identity: req->identities) {
-		auto* obj = Identity::fromPolkitIdentity(identity);
-		if (obj) identities.append(obj);
-	}
-	if (identities.isEmpty()) {
-		qCWarning(
-		    logPolkit
-		) << "no supported identities available for authentication request, cancelling.";
-		req->cancel("Error requesting authentication: no supported identities available.");
-		delete req;
+		auto* flow = new AuthFlow(req, std::move(identities));
+		this->bActiveFlow = flow;
+		if (this->bActiveFlow.value() != flow) return;
+
+		QObject::connect(flow, &AuthFlow::isCompletedChanged, this, [this, flow]() {
+			this->finishAuthenticationRequest(flow);
+		});
+
+		// A handler has finished it already. Not connected before that, as PolkitAgent.flow would miss a
+		// change made while it is told about this one.
+		if (flow->isCompleted().value()) {
+			this->finishAuthenticationRequest(flow);
+			return;
+		}
+
+		// A handler may finish this request, or destroy the agent.
+		emit this->qmlAgent->authenticationRequestStarted();
 		return;
 	}
-
-	this->bActiveFlow = new AuthFlow(req, std::move(identities));
-
-	QObject::connect(
-	    this->bActiveFlow.value(),
-	    &AuthFlow::isCompletedChanged,
-	    this,
-	    &PolkitAgentImpl::finishAuthenticationRequest
-	);
-
-	emit this->qmlAgent->authenticationRequestStarted();
 }
 
-void PolkitAgentImpl::finishAuthenticationRequest() {
-	if (!this->bActiveFlow.value()) return;
+void PolkitAgentImpl::finishAuthenticationRequest(AuthFlow* flow) {
+	qCDebug(logPolkit) << "finishing authentication request for action" << flow->actionId();
 
-	qCDebug(logPolkit) << "finishing authentication request for action"
-	                   << this->bActiveFlow.value()->actionId();
+	QObject::disconnect(flow, nullptr, this, nullptr);
+	flow->deleteLater();
 
-	QObject::disconnect(this->bActiveFlow.value(), nullptr, this, nullptr);
-	this->bActiveFlow.value()->deleteLater();
+	if (this->bActiveFlow.value() != flow) return;
 	this->bActiveFlow = nullptr;
-
-	if (!this->queuedRequests.empty()) {
-		this->activateAuthenticationRequest();
-	}
+	this->activateAuthenticationRequest();
 }
 } // namespace qs::service::polkit

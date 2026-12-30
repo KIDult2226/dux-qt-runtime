@@ -27,6 +27,7 @@
 #include <qregion.h>
 #include <qsurfaceformat.h>
 #include <qtenvironmentvariables.h>
+#include <qthread.h>
 #include <qtmetamacros.h>
 #include <qtversionchecks.h>
 #include <qtypes.h>
@@ -451,9 +452,16 @@ void ProxyWindowBase::setScreen(QuickshellScreenInfo* screen) {
 			emit this->screenChanged();
 		} else if (qscreen) {
 			const auto reshow = this->isVisibleDirect();
-			if (reshow) this->setVisibleDirect(false);
+			if (reshow) {
+				// Otherwise onVisibleChanged() takes this for the window being closed.
+				this->mVisible = false;
+				this->setVisibleDirect(false);
+			}
 			if (this->window != nullptr) this->window->setScreen(qscreen);
-			if (reshow) this->setVisibleDirect(true);
+			if (reshow) {
+				this->mVisible = true;
+				this->setVisibleDirect(true);
+			}
 		}
 	}
 
@@ -688,6 +696,14 @@ QsQuickWindowBase::~QsQuickWindowBase() { delete this->mRenderControl; }
 
 void QsQuickWindowBase::requestCommit() {
 	if (this->mRenderControl) this->mRenderControl->requestCommit();
+}
+
+// grabToImage() connects this before afterRendering, where waiting would deadlock on its mutex.
+void QsQuickWindowBase::connectNotify(const QMetaMethod& signal) {
+	this->QQuickWindow::connectNotify(signal);
+	if (!QThread::isMainThread() || !this->mRenderControl) return;
+	if (signal != QMetaMethod::fromSignal(&QQuickWindow::beforeSynchronizing)) return;
+	this->mRenderControl->waitForFrame();
 }
 
 void QsQuickWindowBase::onSceneGraphInitialized() {

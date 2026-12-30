@@ -3,7 +3,6 @@
 #include <qcontainerfwd.h>
 #include <qdbusconnection.h>
 #include <qdbuserror.h>
-#include <qdbusinterface.h>
 #include <qdbusmetatype.h>
 #include <qdebug.h>
 #include <qlist.h>
@@ -71,7 +70,7 @@ PowerProfiles::PowerProfiles() {
 		) << "Could not connect to DBus. PowerProfiles services will not work.";
 	}
 
-	this->service = new QDBusInterface(
+	this->service = new dbus::DBusPlainInterface(
 	    "org.freedesktop.UPower.PowerProfiles",
 	    "/org/freedesktop/UPower/PowerProfiles",
 	    "org.freedesktop.UPower.PowerProfiles",
@@ -84,13 +83,18 @@ PowerProfiles::PowerProfiles() {
 		    logPowerProfiles
 		) << "PowerProfilesDaemon is not currently running, attempting to start it.";
 
+		this->launching = true;
 		dbus::tryLaunchService(this, bus, "org.freedesktop.UPower.PowerProfiles", [this](bool success) {
+			this->launching = false;
+
 			if (success) {
 				qCDebug(logPowerProfiles) << "Successfully launched PowerProfiles service.";
 				this->init();
 			} else {
 				qCWarning(logPowerProfiles)
 				    << "Could not start PowerProfilesDaemon. The PowerProfiles service will not work.";
+
+				if (this->writeAfterLaunch) this->bProfile = PowerProfile::Balanced;
 			}
 		});
 	} else {
@@ -100,11 +104,12 @@ PowerProfiles::PowerProfiles() {
 
 void PowerProfiles::init() {
 	this->properties.setInterface(this->service);
+	if (this->writeAfterLaunch) this->pProfile.write();
 	this->properties.updateAllViaGetAll();
 }
 
 void PowerProfiles::setProfile(PowerProfile::Enum profile) {
-	if (!this->properties.isConnected()) {
+	if (!this->properties.isConnected() && !this->launching) {
 		qCCritical(
 		    logPowerProfiles
 		) << "Cannot set power profile: power-profiles-daemon not accessible or not running";
@@ -122,7 +127,9 @@ void PowerProfiles::setProfile(PowerProfile::Enum profile) {
 	}
 
 	this->bProfile = profile;
-	this->pProfile.write();
+
+	if (this->launching) this->writeAfterLaunch = true;
+	else this->pProfile.write();
 }
 
 PowerProfiles* PowerProfiles::instance() {

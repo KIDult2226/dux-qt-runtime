@@ -1,12 +1,19 @@
 #include "textdecorations.hpp"
 #include <algorithm>
 
+#include <private/qtextdocument_p.h>
+#include <private/qtextengine_p.h>
 #include <qabstracttextdocumentlayout.h>
 #include <qcolor.h>
 #include <qcontainerfwd.h>
 #include <qlist.h>
+#include <qnamespace.h>
 #include <qobject.h>
+#include <qobjectdefs.h>
+#include <qpoint.h>
+#include <qpointer.h>
 #include <qquicktextdocument.h>
+#include <qscopeguard.h>
 #include <qstring.h>
 #include <qtextcursor.h>
 #include <qtextdocument.h>
@@ -17,6 +24,7 @@
 #include <qtversionchecks.h>
 #include <qtypes.h>
 #include <qvariant.h>
+#include <qvarlengtharray.h>
 
 namespace qs::widgets {
 
@@ -40,6 +48,80 @@ constexpr auto SPELL_UNDERLINE = QTextCharFormat::WaveUnderline;
 #else
 constexpr auto SPELL_UNDERLINE = QTextCharFormat::SingleUnderline;
 #endif
+
+struct PlacedLine {
+	qint32 length;
+	qreal ascent;
+	qreal descent;
+	qreal leading;
+	qreal textWidth;
+	qreal width;
+	QPointF position;
+};
+
+enum class Relayout : quint8 {
+	None,
+	// Every line stays in place, only the document's own width may differ.
+	Widths,
+	// The block needs a new layout and may move the ones below.
+	Block,
+};
+
+// Sets a block's formats and lays out its own lines again. Returns what is left for the document to do.
+Relayout setFormats(const QTextBlock& block, const QList<QTextLayout::FormatRange>& formats) {
+	auto* layout = block.layout();
+	auto lines = QVarLengthArray<PlacedLine, 8>();
+	for (auto i = 0; i < layout->lineCount(); i++) {
+		auto line = layout->lineAt(i);
+		lines.append({
+		    .length = line.textLength(),
+		    .ascent = line.ascent(),
+		    .descent = line.descent(),
+		    .leading = line.leading(),
+		    .textWidth = line.naturalTextWidth(),
+		    .width = line.width(),
+		    .position = line.position(),
+		});
+	}
+
+	// QTextLayout::setFormats() would also add the block to the document's next contentsChange.
+	layout->engine()->setFormats(formats);
+
+	// Only the document can place inline objects.
+	if (lines.isEmpty() || block.text().contains(QChar::ObjectReplacementCharacter))
+		return Relayout::Block;
+
+	auto result = Relayout::None;
+	layout->beginLayout();
+	auto endLayout = qScopeGuard([layout] { layout->endLayout(); });
+
+	for (const auto& old: lines) {
+		auto line = layout->createLine();
+		if (!line.isValid()) return Relayout::Block;
+
+		line.setLeadingIncluded(true);
+		line.setLineWidth(old.width);
+		line.setPosition(old.position);
+
+		if (line.textLength() != old.length || line.ascent() != old.ascent
+		    || line.descent() != old.descent || line.leading() != old.leading)
+			return Relayout::Block;
+
+		auto textWidth = line.naturalTextWidth();
+		if (textWidth == old.textWidth) continue;
+		// The document widens lines that do not fit.
+		if (std::max(textWidth, old.textWidth) >= old.width) return Relayout::Block;
+		result = Relayout::Widths;
+	}
+
+	return layout->createLine().isValid() ? Relayout::Block : result;
+}
+
+// Lays out the block at `from` and reads the width of all below. An edit above `from` has already done so, then it
+// does not matter that the position is off.
+void readWidths(QTextDocument* document, qint32 from) {
+	document->markContentsDirty(std::min(from, document->characterCount() - 1), 1);
+}
 
 } // namespace
 
@@ -69,7 +151,16 @@ void TextDecorations::onTextDocumentChanged() {
 void TextDecorations::attach(QTextDocument* textDocument) {
 	if (textDocument == this->mTextDocument) return;
 
-	if (this->mTextDocument) QObject::disconnect(this->mTextDocument, nullptr, this, nullptr);
+	if (auto* old = this->mTextDocument.data()) {
+		QObject::disconnect(old, nullptr, this, nullptr);
+
+		if (this->mWidthsFrom >= 0) {
+			auto read = [old, from = this->mWidthsFrom] { readWidths(old, from); };
+			QMetaObject::invokeMethod(old, read, Qt::QueuedConnection);
+		}
+	}
+
+	this->mWidthsFrom = -1;
 	this->mTextDocument = textDocument;
 	this->mLength = this->textLength();
 	this->mHasFormats = true;
@@ -149,12 +240,10 @@ bool TextDecorations::setLine(
 			add(matches.at(i), matches.at(i + 1), format);
 	}
 
-	auto* layout = block.layout();
-	if (layout->formats() == formats) return false;
+	if (block.layout()->formats() == formats) return false;
 
-	layout->setFormats(formats);
 	this->mHasFormats = this->mHasFormats || !formats.isEmpty();
-	this->markDirty(block);
+	this->updateBlock(block, formats);
 	return true;
 }
 
@@ -163,21 +252,52 @@ void TextDecorations::clear() {
 	if (!this->mTextDocument || !this->mHasFormats) return;
 	this->mHasFormats = false;
 
-	for (auto block = this->mTextDocument->begin(); block.isValid(); block = block.next()) {
+	auto self = QPointer(this);
+	auto document = this->mTextDocument;
+	for (auto block = document->begin(); block.isValid(); block = block.next()) {
 		auto* layout = block.layout();
 		if (!layout || layout->formats().isEmpty()) continue;
 
-		layout->clearFormats();
-		this->markDirty(block);
+		this->updateBlock(block, {});
+		// Whoever listens to the document may have let go of it, or of this.
+		if (!self || !document || this->mTextDocument != document) return;
 	}
 }
 
-void TextDecorations::markDirty(const QTextBlock& block) {
-	// Relays the block out without emitting contentsChange, so formats never read as edits.
-	this->mTextDocument->markContentsDirty(block.position(), block.length());
+void TextDecorations::updateBlock(
+    const QTextBlock& block,
+    const QList<QTextLayout::FormatRange>& formats
+) {
+	auto document = this->mTextDocument;
+	auto relayout = Relayout::Block;
+	if (QTextDocumentPrivate::get(document)->inContentsChange) {
+		// The block still has its lines from before the edit. The document lays it out right after this.
+		block.layout()->setFormats(formats);
+	} else {
+		relayout = setFormats(block, formats);
+	}
+
+	// markContentsDirty() does not emit contentsChange, so formats never read as edits. It goes through every
+	// later block, so lines that only got wider or narrower share one call.
+	if (relayout == Relayout::Block) {
+		// Its signals may end up in code that destroys this or the document.
+		document->markContentsDirty(block.position(), block.length());
+	} else if (relayout == Relayout::Widths) {
+		if (this->mWidthsFrom < 0)
+			QMetaObject::invokeMethod(this, &TextDecorations::updateWidths, Qt::QueuedConnection);
+		if (this->mWidthsFrom < 0 || block.position() < this->mWidthsFrom)
+			this->mWidthsFrom = block.position();
+	}
 
 	// TextEdit repaints a block on updateBlock only; markContentsDirty does not emit it.
-	emit this->mTextDocument->documentLayout()->updateBlock(block);
+	if (document && block.isValid()) emit document->documentLayout()->updateBlock(block);
+}
+
+void TextDecorations::updateWidths() {
+	if (this->mWidthsFrom < 0) return;
+	auto from = this->mWidthsFrom;
+	this->mWidthsFrom = -1;
+	if (this->mTextDocument) readWidths(this->mTextDocument, from);
 }
 
 QString TextDecorations::text(qint32 start, qint32 end) const {
@@ -209,7 +329,10 @@ void TextDecorations::setPalette(const QVariantList& palette) {
 }
 
 void TextDecorations::replace(qint32 start, qint32 end, const QString& text) {
-	if (!this->mTextDocument) return;
+	// TextEdit reads the document's width after the edit, which only lays out the lines from there on.
+	auto self = QPointer(this);
+	this->updateWidths();
+	if (!self || !this->mTextDocument) return;
 
 	auto length = this->textLength();
 	start = std::clamp(start, 0, length);

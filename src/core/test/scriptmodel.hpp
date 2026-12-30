@@ -70,6 +70,8 @@ private slots:
 	static void unique();
 	static void structuralEquality();
 	static void comparisonModes();
+	static void longListsStayFast();
+	static void changedDuringUpdate();
 	static void dataUpdated_data(); // NOLINT
 	static void dataUpdated();
 };

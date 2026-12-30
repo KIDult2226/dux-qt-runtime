@@ -7,9 +7,11 @@
 #include <private/qwaylandshmbackingstore_p.h>
 #include <qimage.h>
 #include <qquickwindow.h>
+#include <qrect.h>
 #include <qsgtexture.h>
 #include <qsize.h>
 #include <qtclasshelpermacros.h>
+#include <rhi/qrhi.h>
 #include <wayland-client-protocol.h>
 
 #include "manager.hpp"
@@ -76,6 +78,14 @@ public:
 	[[nodiscard]] WlBufferQSGTexture* createQsgTexture(QQuickWindow* window) const override;
 
 	[[nodiscard]] QImage* image() { return &this->mImage; }
+	// All render thread only and outside a pass. A texture that read() can copy from, null where the
+	// driver has no such thing.
+	[[nodiscard]] static std::unique_ptr<QRhiTexture>
+	createReadable(QRhi* rhi, QRhiCommandBuffer* commands, QSize size);
+	// Whether the texture came from createReadable().
+	[[nodiscard]] static bool readable(const QRhiTexture* texture);
+	// Copies `area` of a texture that stores its top row first straight into the buffer.
+	void read(QRhiCommandBuffer* commands, QRhiTexture* texture, QRect area);
 
 private:
 	WlShmTarget() = default;

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <qelapsedtimer.h>
 #include <qobject.h>
 #include <qproperty.h>
 #include <qqmlintegration.h>
@@ -72,6 +73,8 @@ class AuthFlow
 	Q_PROPERTY(bool supplementaryIsError READ default NOTIFY supplementaryIsErrorChanged BINDABLE supplementaryIsError);
 
 	/// Has the authentication request been completed.
+	///
+	/// This changes last, after the signal that tells how it ended.
 	Q_PROPERTY(bool isCompleted READ default NOTIFY isCompletedChanged BINDABLE isCompleted);
 
 	/// Indicates whether the authentication request was successful.
@@ -131,7 +134,7 @@ signals:
 	/// was cancelled by the PolKit daemon.
 	///
 	/// After this signal, a new session is automatically started for the same
-	/// identity.
+	/// identity. If that is not possible, the request ends instead.
 	void authenticationFailed();
 
 	/// Emitted when an ongoing authentication request is cancelled by the PolKit daemon.
@@ -158,8 +161,17 @@ private slots:
 private:
 	/// Start a session for the currently selected identity and the current request.
 	void setupSession();
+	void cancel(const QString& reason, bool fromAgent);
+	/// End the request because sessions for it end before they ask for anything.
+	void giveUp();
 
+	/// Whether polkitd has its answer. Nothing may change the result after that.
+	bool answered = false;
 	Session* currentSession = nullptr;
+	/// Whether the session asked for a response.
+	bool sessionAsked = false;
+	/// Runs once the session has started.
+	QElapsedTimer sessionAge;
 	AuthRequest* mRequest = nullptr;
 	QList<Identity*> mIdentities;
 

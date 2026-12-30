@@ -3,6 +3,7 @@ qt_add_library(quickshell-hyprland-ipc STATIC
 	monitor.cpp
 	workspace.cpp
 	qml.cpp
+	request.cpp
 )
 
 qt_add_qml_module(quickshell-hyprland-ipc

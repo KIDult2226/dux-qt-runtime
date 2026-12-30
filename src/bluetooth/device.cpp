@@ -12,6 +12,7 @@
 #include <qtypes.h>
 
 #include "../core/logcat.hpp"
+#include "../dbus/bus.hpp"
 #include "../dbus/properties.hpp"
 #include "adapter.hpp"
 #include "bluez.hpp"
@@ -250,7 +251,7 @@ void BluetoothDevice::addInterface(const QString& interface, const QVariantMap& 
 		qCDebug(logDevice) << "Updated Device properties for" << this;
 	} else if (interface == "org.bluez.Battery1") {
 		if (!this->mBatteryInterface) {
-			this->mBatteryInterface = new QDBusInterface(
+			this->mBatteryInterface = new dbus::DBusPlainInterface(
 			    "org.bluez",
 			    this->path(),
 			    "org.bluez.Battery1",

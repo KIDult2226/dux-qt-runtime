@@ -32,6 +32,8 @@ public:
 	void captureFrame() override;
 
 protected:
+	void cancelFrame() override;
+
 	// clang-format off
 	void ext_image_copy_capture_session_v1_buffer_size(uint32_t width, uint32_t height) override;
 	void ext_image_copy_capture_session_v1_shm_format(uint32_t format) override;
@@ -57,6 +59,8 @@ private:
 	bool stateChanged = false;
 	QRect damage;
 	QRect lastDamage;
+	// If the last capture did not finish, so it is unknown what its buffer has.
+	bool damageAll = false;
 };
 
 } // namespace qs::wayland::screencopy::icc

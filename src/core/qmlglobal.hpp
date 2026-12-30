@@ -51,6 +51,9 @@ public:
 signals:
 	/// Sent when the last window is closed.
 	///
+	/// Hiding a window doesn't count, and neither does a layer window the compositor closes,
+	/// such as when its screen is unplugged.
+	///
 	/// To make the application exit when the last window is closed run `Qt.quit()`.
 	void lastWindowClosed();
 
@@ -102,7 +105,7 @@ class QuickshellGlobal: public QObject {
 	Q_PROPERTY(QDateTime launchTime READ launchTime CONSTANT)
 	/// If windows render through the `RenderControl` pragma.
 	///
-	/// False without the pragma and where the renderer cannot draw into dmabufs. Windows then
+	/// False without the pragma and where a GPU's renderer cannot draw into dmabufs. Windows then
 	/// use Qt's render loop, which draws an @@QsWindow.inputOnly window like any other.
 	Q_PROPERTY(bool renderControl READ renderControl CONSTANT)
 	/// All currently connected screens.
@@ -267,10 +270,13 @@ public:
 	/// Returns the path of the file the icon theme has for an icon, or an empty string.
 	///
 	/// Unlike @@iconPath() this never reads the filesystem: it answers from an index of the
-	/// theme, the themes it inherits, hicolor and the pixmaps directories. Application icons
-	/// are preferred, then scalable ones, then the smallest raster of at least 384 pixels,
-	/// then the largest smaller one. It returns an empty string until the index is ready, so read
-	/// @@iconIndexRevision in bindings that call it.
+	/// theme, the themes it inherits, hicolor and the pixmaps directories. It returns an empty
+	/// string until the index is ready, so read @@iconIndexRevision in bindings that call it.
+	///
+	/// Application icons win over other contexts, then earlier themes over later ones. Within
+	/// the same context and theme the smallest PNG of at least 384 pixels (the size of its
+	/// directory times its scale) comes first, then SVGs, then the largest smaller raster.
+	/// Symbolic icons prefer an SVG over any PNG.
 	Q_INVOKABLE static QString iconFile(const QString& icon);
 	/// Returns a map from strings to plain values, kept outside the JavaScript heap so garbage
 	/// collection skips its entries. Values are stored as variants, so objects are copied.
@@ -348,6 +354,9 @@ public:
 
 signals:
 	/// Sent when the last window is closed.
+	///
+	/// Hiding a window doesn't count, and neither does a layer window the compositor closes,
+	/// such as when its screen is unplugged.
 	///
 	/// To make the application exit when the last window is closed run `Qt.quit()`.
 	void lastWindowClosed();

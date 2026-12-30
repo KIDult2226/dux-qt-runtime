@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <utility>
 
 #include <qdir.h>
@@ -56,8 +57,12 @@ public:
 	QsInterceptNetworkAccessManager(
 	    const QDir& configRoot,
 	    const QHash<QString, QString>& fileIntercepts,
+	    std::chrono::milliseconds stallTimeout,
 	    QObject* parent = nullptr
 	);
+
+signals:
+	void hostResponded(const QString& host);
 
 protected:
 	QNetworkReply* createRequest(
@@ -67,8 +72,11 @@ protected:
 	) override;
 
 private:
+	void abortOnStall(QNetworkReply* reply);
+
 	QDir configRoot;
 	const QHash<QString, QString>& fileIntercepts;
+	std::chrono::milliseconds stallTimeout; // zero for none
 };
 
 class QsInterceptNetworkAccessManagerFactory: public QQmlNetworkAccessManagerFactory {

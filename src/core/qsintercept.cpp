@@ -1,4 +1,5 @@
 #include "qsintercept.hpp"
+#include <chrono>
 #include <cstring>
 
 #include <qdir.h>
@@ -7,11 +8,16 @@
 #include <qlogging.h>
 #include <qloggingcategory.h>
 #include <qminmax.h>
+#include <qnamespace.h>
 #include <qnetworkaccessmanager.h>
+#include <qnetworkreply.h>
 #include <qnetworkrequest.h>
 #include <qobject.h>
+#include <qoverload.h>
 #include <qqmlabstracturlinterceptor.h>
 #include <qstring.h>
+#include <qtimer.h>
+#include <qtmetamacros.h>
 #include <qtypes.h>
 #include <qurl.h>
 
@@ -22,6 +28,12 @@ QS_LOGGING_CATEGORY(logQsIntercept, "quickshell.interceptor", QtWarningMsg);
 namespace {
 // A windows drive path has a slash ahead of it in a file url.
 QString fileUrlPath(const QString& path) { return QUrl::fromLocalFile(path).path(); }
+
+// Requests with the same scheme, host and port share Qt's connections, whatever user they name.
+QString connectionKey(const QUrl& url) {
+	const auto port = url.port(url.scheme() == "https" ? 443 : 80);
+	return url.scheme() % "://" % url.host() % ':' % QString::number(port);
+}
 } // namespace
 
 QUrl QsUrlInterceptor::intercept(
@@ -135,11 +147,13 @@ qint64 QsInterceptDataReply::readData(char* data, qint64 maxSize) {
 QsInterceptNetworkAccessManager::QsInterceptNetworkAccessManager(
     const QDir& configRoot,
     const QHash<QString, QString>& fileIntercepts,
+    std::chrono::milliseconds stallTimeout,
     QObject* parent
 )
     : QNetworkAccessManager(parent)
     , configRoot(configRoot)
-    , fileIntercepts(fileIntercepts) {}
+    , fileIntercepts(fileIntercepts)
+    , stallTimeout(stallTimeout) {}
 
 QNetworkReply* QsInterceptNetworkAccessManager::createRequest(
     QNetworkAccessManager::Operation op,
@@ -171,9 +185,65 @@ QNetworkReply* QsInterceptNetworkAccessManager::createRequest(
 		return this->QNetworkAccessManager::createRequest(op, fileReq, outgoingData);
 	}
 
-	return this->QNetworkAccessManager::createRequest(op, req, outgoingData);
+	auto* reply = this->QNetworkAccessManager::createRequest(op, req, outgoingData);
+	if (this->stallTimeout.count() > 0) this->abortOnStall(reply);
+	return reply;
+}
+
+void QsInterceptNetworkAccessManager::abortOnStall(QNetworkReply* reply) {
+	auto* timer = new QTimer(reply);
+	timer->setSingleShot(true);
+	timer->setInterval(this->stallTimeout);
+
+	// Queued, so that a response that arrived while the image thread was busy is handled first.
+	QObject::connect(
+	    timer,
+	    &QTimer::timeout,
+	    reply,
+	    [reply, timer] {
+		    if (timer->isActive() || reply->isFinished()) return;
+		    qCWarning(logQsIntercept) << "Giving up on stalled image download" << reply->url();
+		    reply->abort();
+	    },
+	    Qt::QueuedConnection
+	);
+
+	// On a slow link a reply can wait behind others from its host for longer than the timeout,
+	// so data for one of them counts for all. QNetworkRequest::setTransferTimeout would cut it off.
+	QObject::connect(
+	    this,
+	    &QsInterceptNetworkAccessManager::hostResponded,
+	    timer,
+	    [reply, timer](const QString& host) {
+		    if (!reply->isFinished() && connectionKey(reply->url()) == host) timer->start();
+	    }
+	);
+
+	auto onResponse = [this, reply] {
+		// also emitted when a reply is aborted
+		if (reply->error() != QNetworkReply::NoError) return;
+		emit this->hostResponded(connectionKey(reply->url()));
+	};
+
+	QObject::connect(reply, &QNetworkReply::metaDataChanged, this, onResponse);
+	QObject::connect(reply, &QNetworkReply::downloadProgress, this, onResponse);
+	// the url is already the target's, which has not responded yet
+	QObject::connect(reply, &QNetworkReply::redirected, timer, qOverload<>(&QTimer::start));
+	QObject::connect(reply, &QNetworkReply::finished, timer, &QTimer::stop);
+
+	timer->start();
 }
 
 QNetworkAccessManager* QsInterceptNetworkAccessManagerFactory::create(QObject* parent) {
-	return new QsInterceptNetworkAccessManager(this->configRoot, this->fileIntercepts, parent);
+	// Qt loads at most 8 remote images at once, so stalled ones would block all others for good.
+	// Only its image reader creates a manager with this parent. XMLHttpRequest and the qml loader
+	// must be left alone, a long poll is silent for as long as it likes.
+	const auto forImages = parent != nullptr && parent->inherits("ReaderThreadExecutionEnforcer");
+
+	return new QsInterceptNetworkAccessManager(
+	    this->configRoot,
+	    this->fileIntercepts,
+	    forImages ? QNetworkRequest::DefaultTransferTimeout : std::chrono::milliseconds::zero(),
+	    parent
+	);
 }

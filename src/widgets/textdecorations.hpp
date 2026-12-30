@@ -8,6 +8,7 @@
 #include <qquicktextdocument.h>
 #include <qtextdocument.h>
 #include <qtextformat.h>
+#include <qtextlayout.h>
 #include <qtextobject.h>
 #include <qtmetamacros.h>
 #include <qtypes.h>
@@ -98,7 +99,8 @@ private slots:
 
 private:
 	void attach(QTextDocument* textDocument);
-	void markDirty(const QTextBlock& block);
+	void updateBlock(const QTextBlock& block, const QList<QTextLayout::FormatRange>& formats);
+	void updateWidths();
 	[[nodiscard]] qint32 textLength() const;
 
 	QPointer<QQuickTextDocument> mDocument;
@@ -110,6 +112,8 @@ private:
 	QColor mMatchColor;
 	qint32 mLength = 0;
 	bool mHasFormats = false;
+	// Where lines start that got wider or narrower, or -1.
+	qint32 mWidthsFrom = -1;
 };
 
 } // namespace qs::widgets

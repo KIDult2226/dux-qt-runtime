@@ -1,11 +1,13 @@
 #include "scan.hpp"
 #include <cmath>
+#include <cstddef>
 #include <utility>
 
+#include <qbytearrayview.h>
 #include <qcontainerfwd.h>
-#include <qcryptographichash.h>
 #include <qdir.h>
 #include <qfileinfo.h>
+#include <qhashfunctions.h>
 #include <qjsengine.h>
 #include <qjsonarray.h>
 #include <qjsondocument.h>
@@ -16,13 +18,49 @@
 #include <qpair.h>
 #include <qstring.h>
 #include <qtextstream.h>
+#include <qtypes.h>
 
 #include "logcat.hpp"
+#include "logging.hpp"
+#include "readahead.hpp"
 #include "scanenv.hpp"
 
 QS_LOGGING_CATEGORY(logQmlScanner, "quickshell.qmlscanner", QtWarningMsg);
 
 namespace {
+
+// Debug lines reach the detailed log even when hidden, which is too slow for one or more per file.
+bool logsEachFile() {
+	static const auto enabled = [] {
+		const auto& category = logQmlScanner();
+		const auto name = QLatin1StringView(category.categoryName());
+		return category.isDebugEnabled() && qs::log::LogManager::instance()->getFilter(name).debug;
+	}();
+
+	return enabled;
+}
+
+// Only ever compared with an older hash of the same file, to tell if its content changed.
+size_t contentHash(const QByteArray& data) {
+	// The global seed can change while running.
+	static const size_t seed = QHashSeed::globalSeed();
+	return qHashBits(data.constData(), data.size(), seed);
+}
+
+// QByteArray::contains steps through every byte. Looking for a rare character of the text first
+// skips most of them.
+bool containsText(QByteArrayView data, QByteArrayView text, qsizetype rare) {
+	for (auto i = data.indexOf(text.at(rare), rare); i != -1; i = data.indexOf(text.at(rare), i + 1))
+	{
+		if (data.sliced(i - rare).startsWith(text)) return true;
+	}
+
+	return false;
+}
+
+bool isComponentFile(const QString& name) { return name.at(0).isUpper() && name.endsWith(".qml"); }
+bool isJsonFile(const QString& name) { return name.at(0).isUpper() && name.endsWith(".qml.json"); }
+bool isScannedName(const QString& name) { return isComponentFile(name) || isJsonFile(name); }
 
 // Loaders and Qt.createComponent name their files in strings, which no import reaches.
 void collectSourceFiles(const QString& line, QVector<QString>& sources) {
@@ -48,9 +86,11 @@ QString sourceFilePath(const QDir& root, const QDir& current, const QString& sou
 
 bool QmlScanner::readAndHashFile(const QString& path, QByteArray& data) {
 	auto file = QFile(path);
+	if (this->readAhead) this->readAhead->beforeRead();
 	if (!file.open(QFile::ReadOnly)) return false;
 	data = file.readAll();
-	this->fileHashes.insert(path, QCryptographicHash::hash(data, QCryptographicHash::Md5));
+	if (this->readAhead) this->readAhead->afterRead();
+	this->fileHashes.insert(path, contentHash(data));
 	return true;
 }
 
@@ -61,8 +101,7 @@ bool QmlScanner::hasFileContentChanged(const QString& path) const {
 	auto file = QFile(path);
 	if (!file.open(QFile::ReadOnly)) return true;
 
-	auto newHash = QCryptographicHash::hash(file.readAll(), QCryptographicHash::Md5);
-	return newHash != it.value();
+	return contentHash(file.readAll()) != it.value();
 }
 
 bool QmlScanner::markFileScanned(const QString& path) {
@@ -94,13 +133,15 @@ void QmlScanner::scanDir(const QDir& dir) {
 	auto entries = QVector<Entry>();
 
 	for (auto& name: dir.entryList(QDir::Files | QDir::NoDotAndDotDot)) {
+		if (this->readAhead && this->readAhead->isUseful()) this->readAhead->addDir(path);
+
 		if (name == "qmldir") {
 			qCDebug(
 			    logQmlScanner
 			) << "Found qmldir file, qmldir synthesization will be disabled for directory"
 			  << path;
 			seenQmldir = true;
-		} else if (name.at(0).isUpper() && name.endsWith(".qml")) {
+		} else if (isComponentFile(name)) {
 			auto& entry = entries.emplaceBack();
 
 			if (this->scanQmlFile(dir.filePath(name), entry.singleton, entry.internal)) {
@@ -108,7 +149,7 @@ void QmlScanner::scanDir(const QDir& dir) {
 			} else {
 				entries.pop_back();
 			}
-		} else if (name.at(0).isUpper() && name.endsWith(".qml.json")) {
+		} else if (isJsonFile(name)) {
 			if (this->scanQmlJson(dir.filePath(name))) {
 				entries.push_back({
 				    .name = name.first(name.length() - 5),
@@ -161,7 +202,7 @@ void QmlScanner::scanDir(const QDir& dir) {
 bool QmlScanner::scanQmlFile(const QString& path, bool& singleton, bool& internal) {
 	if (!this->markFileScanned(path)) return false;
 
-	qCDebug(logQmlScanner) << "Scanning qml file" << path;
+	if (logsEachFile()) qCDebug(logQmlScanner) << "Scanning qml file" << path;
 
 	QByteArray fileData;
 	if (!this->readAndHashFile(path, fileData)) {
@@ -170,8 +211,9 @@ bool QmlScanner::scanQmlFile(const QString& path, bool& singleton, bool& interna
 	}
 
 	// Past the header only directives and source strings matter; most files have neither.
-	const bool hasDirectives = fileData.contains("//@ ");
-	const bool hasSourceStrings = fileData.contains(".qml\"") || fileData.contains(".qml'");
+	const bool hasDirectives = containsText(fileData, "//@ ", 2);
+	const bool hasSourceStrings =
+	    containsText(fileData, ".qml\"", 1) || containsText(fileData, ".qml'", 1);
 
 	auto stream = QTextStream(&fileData);
 	auto imports = QVector<QString>();
@@ -281,11 +323,19 @@ bool QmlScanner::scanQmlFile(const QString& path, bool& singleton, bool& interna
 		this->fileIntercepts.insert(path, overrideText);
 	}
 
-	if (logQmlScanner().isDebugEnabled() && !imports.isEmpty()) {
+	if (logsEachFile() && !imports.isEmpty()) {
 		qCDebug(logQmlScanner) << "Found imports" << imports;
 	}
 
 	auto currentdir = QDir(QFileInfo(path).absolutePath());
+
+	if (this->readAhead && this->readAhead->isUseful()) {
+		for (const auto& import: imports) {
+			const auto file = sourceFilePath(this->rootPath, currentdir, import);
+			if (import.endsWith(".js")) this->readAhead->addFile(file);
+			else this->readAhead->addDir(file);
+		}
+	}
 
 	// the root can never be a singleton so it dosent matter if we skip it
 	this->scanDir(currentdir);
@@ -300,6 +350,8 @@ bool QmlScanner::scanQmlFile(const QString& path, bool& singleton, bool& interna
 			ipath = currentdir.filePath(import);
 		}
 
+		if (this->followedPaths.contains(ipath)) continue;
+
 		auto pathInfo = QFileInfo(ipath);
 		auto cpath = pathInfo.absoluteFilePath();
 
@@ -309,11 +361,8 @@ bool QmlScanner::scanQmlFile(const QString& path, bool& singleton, bool& interna
 		}
 
 		if (import.endsWith(".js") && pathInfo.isFile()) {
-			if (this->markFileScanned(cpath)) {
-				QByteArray jsData;
-				this->readAndHashFile(cpath, jsData);
-			}
-
+			this->followedPaths.insert(ipath);
+			if (this->markFileScanned(cpath)) this->unreadJsFiles.append(cpath);
 			continue;
 		}
 
@@ -322,6 +371,7 @@ bool QmlScanner::scanQmlFile(const QString& path, bool& singleton, bool& interna
 			continue;
 		}
 
+		this->followedPaths.insert(ipath);
 		this->scanDir(cpath);
 	}
 
@@ -341,7 +391,16 @@ bool QmlScanner::scanQmlFile(const QString& path, bool& singleton, bool& interna
 void QmlScanner::scanQmlRoot(const QString& path) {
 	bool singleton = false;
 	bool internal = false;
+
+	auto readAhead = qs::core::ReadAhead(this->rootPath.path(), isScannedName);
+	this->readAhead = &readAhead;
 	this->scanQmlFile(path, singleton, internal);
+	this->readAhead = nullptr;
+
+	for (const auto& file: std::exchange(this->unreadJsFiles, {})) {
+		QByteArray data;
+		this->readAndHashFile(file, data);
+	}
 }
 
 bool QmlScanner::scanQmlJson(const QString& path) {

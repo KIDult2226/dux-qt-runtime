@@ -14,6 +14,7 @@
 #include <qpoint.h>
 #include <qpointer.h>
 #include <qquickwindow.h>
+#include <qrect.h>
 #include <qregion.h>
 #include <qscreen.h>
 #include <qsemaphore.h>
@@ -29,6 +30,7 @@
 #include "../window/rendercontrol.hpp"
 #include "buffer/manager.hpp"
 #include "buffer/qsg.hpp"
+#include "framecontents.hpp"
 
 namespace qs::window {
 class WindowDamageTracker;
@@ -40,6 +42,7 @@ class WlShmTarget;
 
 namespace QtWaylandClient { // NOLINT(readability-identifier-naming)
 class QWaylandWindow;
+class QWaylandSurface;
 }
 
 namespace qs::wayland::render {
@@ -50,21 +53,11 @@ struct SceneClip;
 class PresentationTracker;
 class WaylandRenderControl;
 
-class SurfaceBuffer {
-public:
-	SurfaceBuffer() = default;
-	~SurfaceBuffer();
-	Q_DISABLE_COPY_MOVE(SurfaceBuffer);
+// What a frame is drawn into. Its contents belong to the render thread.
+struct SurfaceTarget: FrameContents {
+	void release();
 
-	SurfaceBufferPool* pool = nullptr;
-	QSize size;
-	bool alpha = false;
-	// Set by renderFrame(), cleared by SurfaceBufferPool::onRelease().
-	bool busy = false;
-	// Keep the dmabuf alive until the GL objects are destroyed.
-	std::unique_ptr<buffer::WlBuffer> buffer;
-	// Set when buffer is a shm fallback; drawFrame() reads texture back into it.
-	buffer::shm::WlShmTarget* shm = nullptr;
+	// Set when this is a dmabuf.
 	std::unique_ptr<buffer::WlBufferQSGTexture> import;
 	std::unique_ptr<QRhiTexture> texture;
 	std::shared_ptr<QRhiRenderBuffer> depthStencil;
@@ -73,8 +66,22 @@ public:
 	// Keeps the color contents so drawFrame() can repaint only the damage.
 	std::unique_ptr<QRhiRenderPassDescriptor> partialPass;
 	std::unique_ptr<QRhiTextureRenderTarget> partialTarget;
-	// Render thread only. Pixels the scene changed since this was drawn; unset until it holds a frame.
-	std::optional<QRegion> stale;
+};
+
+// Drawn into directly when it is a dmabuf; see SurfaceBufferPool::target().
+class SurfaceBuffer: public SurfaceTarget {
+public:
+	SurfaceBuffer() = default;
+	~SurfaceBuffer();
+	Q_DISABLE_COPY_MOVE(SurfaceBuffer);
+
+	SurfaceBufferPool* pool = nullptr;
+	// Set by renderFrame(), cleared by SurfaceBufferPool::onRelease().
+	bool busy = false;
+	// Keep the dmabuf alive until the GL objects are destroyed.
+	std::unique_ptr<buffer::WlBuffer> buffer;
+	// Set when buffer is a shm fallback; drawFrame() copies target() into it.
+	buffer::shm::WlShmTarget* shm = nullptr;
 };
 
 class SurfaceBufferPool {
@@ -84,9 +91,19 @@ public:
 	[[nodiscard]] bool available(QSize size, bool alpha) const;
 	// Requires available(size, alpha).
 	SurfaceBuffer* acquire(QSize size, bool alpha);
-	bool prepare(QQuickWindow* window, QRhi* rhi, SurfaceBuffer* buffer, bool partial);
+	bool prepare(
+	    QQuickWindow* window,
+	    QRhi* rhi,
+	    QRhiCommandBuffer* commands,
+	    SurfaceBuffer* buffer,
+	    bool partial
+	);
+	// The buffer itself or, for shm buffers, the texture all of them are copied from.
+	SurfaceTarget* target(SurfaceBuffer* buffer) { return buffer->shm ? &this->shared : buffer; }
 	// Render thread, frame in flight. `changed` is unset when the whole frame changed.
-	void drawn(SurfaceBuffer* buffer, const std::optional<QRegion>& changed);
+	void drawn(SurfaceBuffer* buffer, const std::optional<QRect>& changed);
+	// Render thread, frame in flight. The buffer may hold parts of a frame.
+	void failed(SurfaceBuffer* buffer);
 	void clear();
 	// Drops idle buffers other than the last acquired one.
 	bool trim();
@@ -99,8 +116,10 @@ private:
 	static const wl_buffer_listener LISTENER;
 
 	SurfaceBuffer* create(QSize size, bool alpha);
+	bool releaseShared();
 
 	std::vector<std::unique_ptr<SurfaceBuffer>> buffers;
+	SurfaceTarget shared;
 	std::shared_ptr<QRhiRenderBuffer> depthStencil;
 	SurfaceBuffer* current = nullptr;
 	WaylandRenderControl* control;
@@ -126,9 +145,10 @@ public:
 	Q_DISABLE_COPY_MOVE(WaylandRenderControl);
 
 	void requestCommit() override;
+	void waitForFrame() override;
 	bool eventFilter(QObject* watched, QEvent* event) override;
 	void onBufferReleased();
-	void releaseBuffer(SurfaceBuffer* buffer);
+	void releaseTarget(SurfaceTarget* target);
 	void releaseDepthStencil(std::shared_ptr<QRhiRenderBuffer>& buffer);
 
 private slots:
@@ -159,13 +179,18 @@ private:
 		QRect clip;
 		quint64 revision = 0;
 		quint64 serial = 0;
+		// Shm buffers only. A refresh after the frame started, and whether drawing took longer, which
+		// counts the windows drawn before it on its thread.
+		qint64 due = 0;
 		qint64 requested = 0;
 		qint64 input = 0;
 		bool repaint = false;
 		bool animating = false;
+		bool retryTick = false;
 		bool rendered = false;
 		bool failed = false;
 		bool pendingDamage = false;
+		bool late = false;
 		// Counted in its screen's FrameSync until finishFrame() takes it out.
 		bool drawing = false;
 		QScreen* screen = nullptr;
@@ -207,7 +232,7 @@ private:
 	// Returns whether the scene was just wrapped, which damages all of it.
 	bool attachClip();
 	// Buffer pixels to repaint, empty for the whole buffer.
-	[[nodiscard]] static QRect clipRect(const Frame& frame, const QRegion& changed);
+	[[nodiscard]] QRect clipRect(const Frame& frame, const QRegion& changed);
 	void applyClip(const Frame& frame);
 	// `tracked` is set when the damage held every pixel the scene changed before the pass.
 	void frameDrawn(const Frame& frame, bool tracked);
@@ -216,6 +241,7 @@ private:
 	void completeFrame(const std::shared_ptr<Frame>& frame);
 	bool commitFrame(const Frame& frame, QtWaylandClient::QWaylandWindow* waylandWindow);
 	void skipFrame();
+	void reportOpaqueRegion(QtWaylandClient::QWaylandWindow* window, bool pixel);
 	void commitWithoutFrame();
 	QRhiRenderTarget* decorationTarget(QSize size, QRhiTexture::Format format);
 	bool drawDecoration(const QImage& image, SurfaceBuffer* buffer, QPoint offset);
@@ -237,6 +263,9 @@ private:
 	QSocketNotifier fenceNotifier {QSocketNotifier::Read};
 	std::shared_ptr<Frame> pendingFrame;
 	bool bufferAwaited = false;
+	QPointer<QtWaylandClient::QWaylandSurface> opaqueSurface;
+	QRect opaqueBounds;
+	QRegion opaqueMask;
 	bool pixelAttached = false;
 	bool commitRequested = false;
 	bool presented = false;
@@ -246,6 +275,8 @@ private:
 	bool frameInFlight = false;
 	bool frameRequested = false;
 	bool damagePresented = false;
+	// Set from a commit until the update request its frame callback delivers.
+	bool callbackOwed = false;
 	bool recoveringDevice = false;
 	bool frameFailing = false;
 	quint64 commitRevision = 0;

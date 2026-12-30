@@ -163,6 +163,9 @@ private:
 	quint64 activeWindowEvents = 0;
 	// The j/clients reply can predate a closewindow already handled, and must not recreate it.
 	QSet<quint64> closedDuringToplevelRequest;
+	// The reply can also predate a title. These are kept instead of asking again, since a title
+	// that changes all the time would otherwise make it ask all the time.
+	QHash<quint64, QString> titlesDuringToplevelRequest;
 	bool monitorsRequested = false;
 	// Hyprland 0.57 names workspaces by address in events, older versions by name
 	bool workspaceAddresses = false;

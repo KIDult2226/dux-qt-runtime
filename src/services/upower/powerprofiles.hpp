@@ -3,7 +3,6 @@
 #include <utility>
 
 #include <qcontainerfwd.h>
-#include <qdbusinterface.h>
 #include <qdebug.h>
 #include <qobject.h>
 #include <qproperty.h>
@@ -11,6 +10,7 @@
 #include <qtmetamacros.h>
 #include <qtypes.h>
 
+#include "../../dbus/bus.hpp"
 #include "../../dbus/properties.hpp"
 
 namespace qs::service::upower {
@@ -153,7 +153,9 @@ private:
 	QS_DBUS_PROPERTY_BINDING(PowerProfiles, pHolds, bHolds, properties, "ActiveProfileHolds");
 	// clang-format on
 
-	QDBusInterface* service = nullptr;
+	dbus::DBusPlainInterface* service = nullptr;
+	bool launching = false;
+	bool writeAfterLaunch = false;
 };
 
 ///! Provides access to the Power Profiles service.

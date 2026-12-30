@@ -4,6 +4,16 @@ qt_add_library(quickshell-widgets STATIC
 	marginwrapper.cpp
 	textdecorations.cpp
 	textminimap.cpp
+	velocitytracker.hpp
+	velocitytracker.cpp
+	touchresampler.hpp
+	touchresampler.cpp
+	overscroller.hpp
+	overscroller.cpp
+	stretchedgeeffect.hpp
+	stretchedgeeffect.cpp
+	springvalue.hpp
+	springvalue.cpp
 )
 
 qt_add_qml_module(quickshell-widgets
@@ -46,7 +56,7 @@ qt6_add_shaders(quickshell-widgets "widgets-cliprect-ub"
 
 qs_module_pch(quickshell-widgets)
 
-target_link_libraries(quickshell-widgets PRIVATE Qt::Quick)
+target_link_libraries(quickshell-widgets PRIVATE Qt::Quick Qt::GuiPrivate)
 target_link_libraries(quickshell PRIVATE quickshell-widgetsplugin)
 
 if (BUILD_TESTING)

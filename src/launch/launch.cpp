@@ -27,6 +27,7 @@
 #include "../core/qmlglobal.hpp"
 #include "../core/rootwrapper.hpp"
 #include "../ipc/ipc.hpp"
+#include "../window/glyphcache.hpp"
 #include "../window/rendercontrol.hpp"
 #include "build.hpp"
 #include "launch_p.hpp"
@@ -327,6 +328,7 @@ int launch(const LaunchArgs& args, char** argv) {
 		QQuickWindow::setTextRenderType(QQuickWindow::NativeTextRendering);
 	}
 
+	qs::window::installGlyphCache();
 	if (pragmas.renderControl) qs::window::WindowRenderControl::setEnabled(true);
 
 	qs::ipc::IpcServer::start();

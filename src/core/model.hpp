@@ -8,6 +8,7 @@
 #include <qobject.h>
 #include <qqmlintegration.h>
 #include <qqmllist.h>
+#include <qset.h>
 #include <qtmetamacros.h>
 #include <qtypes.h>
 #include <qvariant.h>
@@ -82,16 +83,7 @@ public:
 	[[nodiscard]] QList<T*>& valueList() { return this->mValuesList; }
 
 	void insertObject(T* object, qsizetype index = -1) {
-		auto iindex = index == -1 ? this->mValuesList.length() : index;
-		emit this->objectInsertedPre(object, iindex);
-
-		auto intIndex = static_cast<qint32>(iindex);
-		this->beginInsertRows(QModelIndex(), intIndex, intIndex);
-		this->mValuesList.insert(iindex, object);
-		this->endInsertRows();
-
-		emit this->valuesChanged();
-		emit this->objectInsertedPost(object, iindex);
+		this->insertRow(object, index == -1 ? this->mValuesList.length() : index, true);
 	}
 
 	void insertObjectSorted(T* object, const std::function<bool(T*, T*)>& compare) {
@@ -115,24 +107,18 @@ public:
 		return true;
 	}
 
-	void removeAt(qsizetype index) {
-		auto* object = this->mValuesList.at(index);
-		emit this->objectRemovedPre(object, index);
+	void removeAt(qsizetype index) { this->removeRow(index, true); }
 
-		auto intIndex = static_cast<qint32>(index);
-		this->beginRemoveRows(QModelIndex(), intIndex, intIndex);
-		this->mValuesList.removeAt(index);
-		this->endRemoveRows();
-
-		emit this->valuesChanged();
-		emit this->objectRemovedPost(object, index);
-	}
-
-	// Assumes only one instance of a specific value
+	// Assumes only one instance of a specific value.
+	// Bindings on values update once, after the signals of every row.
 	void diffUpdate(const QList<T*>& newValues) {
+		if (this->mValuesList == newValues) return;
+
+		const auto wanted = QSet<T*>(newValues.begin(), newValues.end());
+
 		for (qsizetype i = 0; i < this->mValuesList.length();) {
-			if (newValues.contains(this->mValuesList.at(i))) i++;
-			else this->removeAt(i);
+			if (wanted.contains(this->mValuesList.at(i))) i++;
+			else this->removeRow(i, false);
 		}
 
 		qsizetype oi = 0;
@@ -141,12 +127,14 @@ public:
 				// object may already be present further down (reorder case);
 				// drop the old row first so the same pointer is not inserted twice.
 				auto old = this->mValuesList.indexOf(object, oi);
-				if (old != -1) this->removeAt(old);
-				this->insertObject(object, oi);
+				if (old != -1) this->removeRow(old, false);
+				this->insertRow(object, oi, false);
 			}
 
 			oi++;
 		}
+
+		emit this->valuesChanged();
 	}
 
 	static ObjectModel<T>* emptyInstance() {
@@ -174,5 +162,30 @@ public:
 	}
 
 private:
+	void insertRow(T* object, qsizetype index, bool notifyValues) {
+		emit this->objectInsertedPre(object, index);
+
+		auto intIndex = static_cast<qint32>(index);
+		this->beginInsertRows(QModelIndex(), intIndex, intIndex);
+		this->mValuesList.insert(index, object);
+		this->endInsertRows();
+
+		if (notifyValues) emit this->valuesChanged();
+		emit this->objectInsertedPost(object, index);
+	}
+
+	void removeRow(qsizetype index, bool notifyValues) {
+		auto* object = this->mValuesList.at(index);
+		emit this->objectRemovedPre(object, index);
+
+		auto intIndex = static_cast<qint32>(index);
+		this->beginRemoveRows(QModelIndex(), intIndex, intIndex);
+		this->mValuesList.removeAt(index);
+		this->endRemoveRows();
+
+		if (notifyValues) emit this->valuesChanged();
+		emit this->objectRemovedPost(object, index);
+	}
+
 	QList<T*> mValuesList;
 };

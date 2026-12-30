@@ -1,5 +1,6 @@
 #include "connection.hpp"
 #include <algorithm>
+#include <chrono>
 #include <functional>
 #include <optional>
 #include <utility>
@@ -30,6 +31,7 @@
 #include "../../toplevel/wlr_toplevel.hpp"
 #include "hyprland_toplevel.hpp"
 #include "monitor.hpp"
+#include "request.hpp"
 #include "toplevel_mapping.hpp"
 #include "workspace.hpp"
 
@@ -227,35 +229,8 @@ void HyprlandIpc::makeRequest(
     const QByteArray& request,
     const std::function<void(bool, QByteArray)>& callback
 ) {
-	auto* requestSocket = new QLocalSocket(this);
 	qCDebug(logHyprlandIpc) << "Making request:" << request;
-
-	auto connectedCallback = [this, request, requestSocket, callback]() {
-		auto responseCallback = [this, requestSocket, callback]() {
-			auto response = requestSocket->readAll();
-			QObject::disconnect(requestSocket, nullptr, this, nullptr);
-			requestSocket->deleteLater();
-			callback(true, std::move(response));
-		};
-
-		QObject::connect(requestSocket, &QLocalSocket::readyRead, this, responseCallback);
-
-		requestSocket->write(request);
-		requestSocket->flush();
-	};
-
-	auto errorCallback =
-	    [this, requestSocket, request, callback](QLocalSocket::LocalSocketError error) {
-		    qCWarning(logHyprlandIpc) << "Error making request:" << error << "request:" << request;
-		    QObject::disconnect(requestSocket, nullptr, this, nullptr);
-		    requestSocket->deleteLater();
-		    callback(false, {});
-	    };
-
-	QObject::connect(requestSocket, &QLocalSocket::connected, this, connectedCallback);
-	QObject::connect(requestSocket, &QLocalSocket::errorOccurred, this, errorCallback);
-
-	requestSocket->connectToServer(this->mRequestSocketPath);
+	sendRequest(this, this->mRequestSocketPath, request, std::chrono::seconds(30), callback);
 }
 
 void HyprlandIpc::dispatch(const QString& request) {
@@ -330,6 +305,16 @@ HyprlandIpc* HyprlandIpc::instance() {
 }
 
 void HyprlandIpc::onEvent(HyprlandIpcEvent* event) {
+	// A pending reply can predate these events and would undo them.
+	const auto movesWorkspace = event->name == "moveworkspacev2";
+	if (event->name == "movewindowv2") this->rerunToplevels |= this->requestingToplevels;
+	if (movesWorkspace) this->rerunWorkspaces |= this->requestingWorkspaces;
+	if (movesWorkspace || event->name == "workspacev2" || event->name == "focusedmon"
+	    || event->name == "activespecialv2")
+	{
+		this->rerunMonitors |= this->requestingMonitors;
+	}
+
 	if (event->name == "configreloaded") {
 		this->refreshMonitors(true);
 		this->refreshWorkspaces(true);
@@ -554,6 +539,7 @@ void HyprlandIpc::onEvent(HyprlandIpcEvent* event) {
 		if (!ok) return;
 
 		this->closedDuringToplevelRequest.remove(windowAddress);
+		this->titlesDuringToplevelRequest.remove(windowAddress);
 
 		auto workspaceName = QString::fromUtf8(args.at(1));
 		auto windowClass = QString::fromUtf8(args.at(2));
@@ -651,6 +637,9 @@ void HyprlandIpc::onEvent(HyprlandIpcEvent* event) {
 		auto windowTitle = QString::fromUtf8(args.at(1));
 
 		if (!ok) return;
+
+		if (this->requestingToplevels)
+			this->titlesDuringToplevelRequest.insert(windowAddress, windowTitle);
 
 		// Unmapped windows can get a title and never get closewindow, so don't create them here.
 		// openwindow carries the title anyway.
@@ -853,6 +842,7 @@ void HyprlandIpc::refreshToplevels() {
 	this->makeRequest("j/clients", [this, knownAddresses](bool success, const QByteArray& resp) {
 		this->requestingToplevels = false;
 		const auto closed = std::exchange(this->closedDuringToplevelRequest, {});
+		const auto titles = std::exchange(this->titlesDuringToplevelRequest, {});
 		auto rerun = qScopeGuard([this] {
 			if (std::exchange(this->rerunToplevels, false)) this->refreshToplevels();
 		});
@@ -886,6 +876,10 @@ void HyprlandIpc::refreshToplevels() {
 			if (!exists && closed.contains(address)) {
 				qCDebug(logHyprlandIpc) << "Skipping j/clients entry for closed window" << address;
 				continue;
+			}
+
+			if (auto title = titles.constFind(address); title != titles.cend()) {
+				object.insert("title", *title);
 			}
 
 			if (!exists) toplevel = new HyprlandToplevel(this);

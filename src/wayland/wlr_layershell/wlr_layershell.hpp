@@ -133,6 +133,8 @@ public:
 	void connectWindow() override;
 	ProxiedWindow* disownWindow(bool keepItemOwnership = false) override;
 	[[nodiscard]] bool deleteOnInvisible() const override;
+	void setVisibleDirect(bool visible) override;
+	[[nodiscard]] bool isVisibleDirect() const override;
 
 	void onPolished() override;
 	void trySetWidth(qint32 implicitWidth) override;
@@ -211,6 +213,7 @@ private:
 	void withdrawKeyboardFocus();
 
 	bool compositorPicksScreen = true;
+	bool surfaceHidden = false;
 	LayerSurfaceBridge* bridge = nullptr;
 	bool keyboardFocusWithdrawalQueued = false;
 

@@ -54,6 +54,12 @@ void IccScreencopyContext::captureFrame() {
 	else this->doCapture();
 }
 
+void IccScreencopyContext::cancelFrame() {
+	if (this->IccCaptureFrame::object()) this->IccCaptureFrame::destroy();
+	this->capturePending = false;
+	this->damageAll = true;
+}
+
 void IccScreencopyContext::ext_image_copy_capture_session_v1_buffer_size(
     uint32_t width,
     uint32_t height
@@ -136,7 +142,7 @@ void IccScreencopyContext::doCapture() {
 	this->IccCaptureFrame::init(this->IccCaptureSession::create_frame());
 	this->IccCaptureFrame::attach_buffer(backbuffer->buffer());
 
-	if (newBuffer) {
+	if (newBuffer || this->damageAll) {
 		// If the buffer was replaced, it will be blank and the compositor needs
 		// to repaint the whole thing.
 		this->IccCaptureFrame::damage_buffer(
@@ -145,10 +151,7 @@ void IccScreencopyContext::doCapture() {
 		    static_cast<int>(this->request.width),
 		    static_cast<int>(this->request.height)
 		);
-
-		// We don't care about partial damage if the whole buffer was replaced.
-		this->lastDamage = QRect();
-	} else if (!this->lastDamage.isEmpty()) {
+	} else if (!this->lastDamage.isEmpty() && !this->mSwapchain.isInPlace()) {
 		// If buffers were swapped between the last frame and the current one, request a repaint
 		// of the backbuffer in the same places that changes to the frontbuffer were recorded.
 		this->IccCaptureFrame::damage_buffer(
@@ -157,10 +160,12 @@ void IccScreencopyContext::doCapture() {
 		    this->lastDamage.width(),
 		    this->lastDamage.height()
 		);
-
-		// We don't need to do this more than once per buffer swap.
-		this->lastDamage = QRect();
 	}
+
+	// We don't need to do this more than once per buffer swap.
+	this->lastDamage = QRect();
+	this->damage = QRect();
+	this->damageAll = false;
 
 	this->IccCaptureFrame::capture();
 }
@@ -192,6 +197,7 @@ void IccScreencopyContext::ext_image_copy_capture_frame_v1_failed(uint32_t reaso
 	switch (static_cast<IccCaptureFrame::failure_reason>(reason)) {
 	case IccCaptureFrame::failure_reason_buffer_constraints:
 		this->IccCaptureFrame::destroy();
+		this->damageAll = true;
 
 		// The source can change size while a frame is in flight, which is routine for toplevels.
 		if (this->statePending) {

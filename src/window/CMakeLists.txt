@@ -6,6 +6,7 @@ qt_add_library(quickshell-window STATIC
 	popupwindow.cpp
 	damage.cpp
 	curvestroke.cpp
+	glyphcache.cpp
 	rendercontrol.cpp
 )
 
@@ -13,6 +14,12 @@ qt_add_library(quickshell-window STATIC
 set_source_files_properties(curvestroke.cpp PROPERTIES
 	SKIP_PRECOMPILE_HEADERS ON
 	COMPILE_DEFINITIONS QT_USE_QSTRINGBUILDER
+)
+
+# Its plugin is registered from inside the library.
+set_source_files_properties(glyphcache.cpp PROPERTIES
+	SKIP_PRECOMPILE_HEADERS ON
+	COMPILE_DEFINITIONS QT_STATICPLUGIN
 )
 
 qt_add_qml_module(quickshell-window

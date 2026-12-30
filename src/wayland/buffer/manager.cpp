@@ -1,6 +1,7 @@
 
 #include "manager.hpp"
 #include <cstdint>
+#include <utility>
 
 #include <drm_fourcc.h>
 #include <qdebug.h>
@@ -8,7 +9,10 @@
 #include <qloggingcategory.h>
 #include <qmatrix4x4.h>
 #include <qnamespace.h>
+#include <qobject.h>
+#include <qquickitem.h>
 #include <qquickwindow.h>
+#include <qsgnode.h>
 #include <qsgrendererinterface.h>
 #include <qtenvironmentvariables.h>
 #include <qtmetamacros.h>
@@ -17,6 +21,7 @@
 #include "../../core/logcat.hpp"
 #include "../../window/proxywindow.hpp"
 #include "dmabuf.hpp"
+#include "livenode.hpp"
 #include "manager_p.hpp"
 #include "qsg.hpp"
 #include "shm.hpp"
@@ -45,12 +50,33 @@ WlBuffer* WlBufferSwapchain::createBackbuffer(const WlBufferRequest& request, bo
 	static const bool noReuse = qEnvironmentVariableIsSet("QS_NO_BUFFER_REUSE");
 	auto& buffer = this->presentSecondBuffer ? this->buffer1 : this->buffer2;
 
+	auto* front = this->frontbuffer();
+	this->inPlace = this->reuseFrontbuffer && !noReuse && front && front->isCompatible(request);
+	if (this->inPlace) {
+		this->lent = true;
+		buffer.reset();
+		return front;
+	}
+
 	if (!buffer || !buffer->isCompatible(request) || noReuse) {
 		buffer.reset(WlBufferManager::instance()->createBuffer(request));
 		if (newBuffer) *newBuffer = true;
 	}
 
 	return buffer.get();
+}
+
+void WlBufferSwapchain::swapBuffers() {
+	this->frame++;
+	this->lent = false;
+	this->reuseFrontbuffer = false;
+	if (!this->inPlace) this->presentSecondBuffer = !this->presentSecondBuffer;
+}
+
+void WlBufferSwapchain::takeBackFrontbuffer() {
+	// It may have newer content.
+	this->frame++;
+	this->lent = false;
 }
 
 WlBufferManager::WlBufferManager(): p(new WlBufferManagerPrivate(this)) {}
@@ -87,6 +113,8 @@ bool WlBufferManager::initWithoutWindow() {
 	this->p->renderFormatsDone(this->p->dmabuf.initRenderFormatsFromPlatformDisplay());
 	return !this->p->mRenderFormatsFailed;
 }
+
+bool WlBufferManager::softwareRendering() const { return this->p->dmabuf.softwareRendering(); }
 
 bool WlBufferManager::isReady() const {
 	return this->p->mDmabufFormatsReady && this->p->mRenderFormatsReady;
@@ -163,6 +191,18 @@ WlBufferQSGDisplayNode::WlBufferQSGDisplayNode(QQuickWindow* window)
 	this->appendChildNode(this->imageNode);
 }
 
+WlBufferQSGDisplayNode::~WlBufferQSGDisplayNode() {
+	this->show(nullptr);
+	delete this->imageNode;
+	delete this->liveNode;
+}
+
+void WlBufferQSGDisplayNode::show(QSGNode* node) {
+	if (this->firstChild() == node) return;
+	this->removeAllChildNodes();
+	if (node) this->appendChildNode(node);
+}
+
 void WlBufferQSGDisplayNode::setRect(const QRectF& rect) {
 	const auto* buffer = (this->presentSecondBuffer ? this->buffer2 : this->buffer1).first;
 	if (!buffer) return;
@@ -179,12 +219,13 @@ void WlBufferQSGDisplayNode::setRect(const QRectF& rect) {
 	auto bufferSize = buffer->size().toSizeF();
 
 	bufferSize.scale(viewRect.width(), viewRect.height(), Qt::KeepAspectRatio);
-	this->imageNode->setRect(
+	this->imageRect = QRectF(
 	    viewRect.x() + viewRect.width() / 2 - bufferSize.width() / 2,
 	    viewRect.y() + viewRect.height() / 2 - bufferSize.height() / 2,
 	    bufferSize.width(),
 	    bufferSize.height()
 	);
+	this->imageNode->setRect(this->imageRect);
 
 	this->setMatrix(matrix);
 }
@@ -197,11 +238,15 @@ void WlBufferQSGDisplayNode::syncSwapchain(const WlBufferSwapchain& swapchain) {
 	auto* buffer = swapchain.frontbuffer();
 	auto& texture = swapchain.presentSecondBuffer ? this->buffer2 : this->buffer1;
 
-	if (swapchain.presentSecondBuffer == this->presentSecondBuffer && texture.first == buffer) {
+	if (swapchain.presentSecondBuffer == this->presentSecondBuffer && texture.first == buffer
+	    && swapchain.frame == this->frame)
+	{
 		return;
 	}
 
 	this->presentSecondBuffer = swapchain.presentSecondBuffer;
+	this->frame = swapchain.frame;
+	this->newContent = true;
 
 	if (texture.first == buffer) {
 		texture.second->sync(texture.first, this->window);
@@ -211,6 +256,49 @@ void WlBufferQSGDisplayNode::syncSwapchain(const WlBufferSwapchain& swapchain) {
 	}
 
 	this->imageNode->setTexture(texture.second->texture());
+}
+
+WlBufferQSGDisplayNode::LiveSync
+WlBufferQSGDisplayNode::syncLive(const WlBufferSwapchain& swapchain, QQuickItem* item, bool live) {
+	auto newContent = std::exchange(this->newContent, false);
+	auto& [buffer, texture] = this->presentSecondBuffer ? this->buffer2 : this->buffer1;
+
+	live = live && buffer->copyFences();
+	if (this->liveNode) this->liveNode->setSize(this->imageRect, buffer->size());
+
+	if (swapchain.isLent()) {
+		if (!this->liveNode || !this->liveNode->hasCopy()) this->show(nullptr);
+		else if (live && this->liveNode->isCopyEnough()) return LiveSync::Kept;
+		return LiveSync::Lent;
+	}
+
+	if (!live) {
+		this->show(this->imageNode);
+		delete std::exchange(this->liveNode, nullptr);
+		return LiveSync::Shown;
+	}
+
+	if (!this->liveNode) {
+		newContent = true;
+		this->liveNode = new LiveNode(this->window);
+		this->liveNode->setSize(this->imageRect, buffer->size());
+		// Without a new capture nothing else asks for the sync that makes a larger copy.
+		QObject::connect(
+		    this->liveNode->signalling(),
+		    &LiveNodeSignals::copyTooSmall,
+		    item,
+		    &QQuickItem::update,
+		    Qt::QueuedConnection
+		);
+	}
+
+	this->show(this->liveNode);
+	if (!newContent && this->liveNode->isCopyEnough()) return LiveSync::Kept;
+	if (!this->liveNode->update(texture->texture())) return LiveSync::Shown;
+
+	// The swapchain drops the other buffer with the next capture.
+	(this->presentSecondBuffer ? this->buffer1 : this->buffer2) = {};
+	return LiveSync::Copied;
 }
 
 } // namespace qs::wayland::buffer

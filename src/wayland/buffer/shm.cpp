@@ -1,9 +1,11 @@
 #include "shm.hpp"
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <utility>
 
 #include <private/qwaylanddisplay_p.h>
 #include <private/qwaylandintegration_p.h>
@@ -13,10 +15,15 @@
 #include <qimage.h>
 #include <qlogging.h>
 #include <qloggingcategory.h>
+#include <qopenglcontext.h>
+#include <qopenglfunctions.h>
 #include <qquickwindow.h>
+#include <qrect.h>
 #include <qscopeguard.h>
 #include <qsize.h>
+#include <qsysinfo.h>
 #include <qtypes.h>
+#include <rhi/qrhi.h>
 #include <sys/mman.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -173,6 +180,119 @@ WlShmTarget* WlShmTarget::create(QSize size, uint32_t format) {
 	qCDebug(logShm) << "Created shm target of size" << size;
 	return buffer.release();
 }
+
+namespace {
+
+// The names of OpenGL come through Qt, whose build picks its headers.
+// NOLINTBEGIN(misc-include-cleaner)
+
+// OpenGL ES headers name these differently or not at all.
+constexpr GLenum BGRA = 0x80E1;
+constexpr GLenum PACK_ROW_LENGTH = 0x0D02;
+constexpr GLenum PACK_SKIP_ROWS = 0x0D03;
+constexpr GLenum PACK_SKIP_PIXELS = 0x0D04;
+constexpr GLenum PIXEL_PACK_BUFFER = 0x88EB;
+constexpr GLenum PIXEL_PACK_BUFFER_BINDING = 0x88ED;
+constexpr GLenum COLOR_READ_TYPE = 0x8B9A;
+constexpr GLenum COLOR_READ_FORMAT = 0x8B9B;
+
+// Calls back with the texture in the bound framebuffer.
+template <typename F>
+void withFramebuffer(QRhiCommandBuffer* commands, QRhiTexture* texture, const F& callback) {
+	commands->beginExternal();
+	auto* context = QOpenGLContext::currentContext();
+	auto* gl = context->functions();
+	const auto name = static_cast<GLuint>(texture->nativeTexture().object);
+	GLuint framebuffer = 0;
+	gl->glGenFramebuffers(1, &framebuffer);
+	gl->glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+	gl->glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, name, 0);
+	callback(gl);
+	gl->glBindFramebuffer(GL_FRAMEBUFFER, context->defaultFramebufferObject());
+	gl->glDeleteFramebuffers(1, &framebuffer);
+	commands->endExternal();
+}
+
+} // namespace
+
+std::unique_ptr<QRhiTexture>
+WlShmTarget::createReadable(QRhi* rhi, QRhiCommandBuffer* commands, QSize size) {
+	// The formats of wl_shm are little endian.
+	if (QSysInfo::ByteOrder != QSysInfo::LittleEndian) return nullptr;
+	if (rhi->backend() != QRhi::OpenGLES2) return nullptr;
+	auto* context = QOpenGLContext::currentContext();
+	if (!context) return nullptr;
+	// PACK_ROW_LENGTH came with OpenGL ES 3.
+	const auto es = context->isOpenGLES();
+	if (es && context->format().majorVersion() < 3) return nullptr;
+
+	const auto flags = QRhiTexture::RenderTarget | QRhiTexture::UsedAsTransferSource;
+	if (!rhi->isTextureFormatSupported(QRhiTexture::BGRA8, flags)) return nullptr;
+	auto texture = std::unique_ptr<QRhiTexture>(rhi->newTexture(QRhiTexture::BGRA8, size, 1, flags));
+	if (!texture->create()) return nullptr;
+
+	auto usable = false;
+	withFramebuffer(commands, texture.get(), [&](QOpenGLFunctions* gl) {
+		usable = gl->glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+		if (!usable || !es) return;
+		// OpenGL ES reads RGBA and one more format, which the driver picks for each framebuffer.
+		GLint format = 0;
+		GLint type = 0;
+		gl->glGetIntegerv(COLOR_READ_FORMAT, &format);
+		gl->glGetIntegerv(COLOR_READ_TYPE, &type);
+		usable = std::cmp_equal(format, BGRA) && type == GL_UNSIGNED_BYTE;
+	});
+	return usable ? std::move(texture) : nullptr;
+}
+
+// Others are RGBA8: before Qt 6.10 QRhi's readback returned BGRA8 with red and blue swapped.
+bool WlShmTarget::readable(const QRhiTexture* texture) {
+	return texture->format() == QRhiTexture::BGRA8;
+}
+
+// QRhi's own readback reads the whole texture into a new array every frame, which is then drawn into
+// the buffer. At 4K that took ten times as long as this.
+void WlShmTarget::read(QRhiCommandBuffer* commands, QRhiTexture* texture, QRect area) {
+	withFramebuffer(commands, texture, [&, this](QOpenGLFunctions* gl) {
+		// Whatever another renderer left here would write outside the buffer.
+		auto pack = std::array<std::pair<GLenum, GLint>, 4> {{
+		    {GL_PACK_ALIGNMENT, 4},
+		    {PACK_ROW_LENGTH, this->mImage.width()},
+		    {PACK_SKIP_ROWS, 0},
+		    {PACK_SKIP_PIXELS, 0},
+		}};
+		const auto swapPack = [&] {
+			for (auto& [name, value]: pack) {
+				GLint old = 0;
+				gl->glGetIntegerv(name, &old);
+				gl->glPixelStorei(name, std::exchange(value, old));
+			}
+		};
+		GLint packBuffer = 0;
+		gl->glGetIntegerv(PIXEL_PACK_BUFFER_BINDING, &packBuffer);
+		if (packBuffer) gl->glBindBuffer(PIXEL_PACK_BUFFER, 0);
+		swapPack();
+
+		const auto offset =
+		    this->mImage.bytesPerLine() * area.y() + static_cast<qsizetype>(area.x()) * 4;
+		auto* pixels =
+		    this->mImage.bits() + offset; // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
+		gl->glReadPixels(
+		    area.x(),
+		    area.y(),
+		    area.width(),
+		    area.height(),
+		    BGRA,
+		    GL_UNSIGNED_BYTE,
+		    pixels
+		);
+
+		swapPack();
+		if (packBuffer) gl->glBindBuffer(PIXEL_PACK_BUFFER, packBuffer);
+	});
+}
+
+// NOLINTEND(misc-include-cleaner)
 
 bool WlShmTarget::isCompatible(const WlBufferRequest& request) const {
 	if (QSize(static_cast<int>(request.width), static_cast<int>(request.height)) != this->size()) {

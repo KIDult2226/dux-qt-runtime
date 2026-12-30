@@ -5,6 +5,7 @@
 #include <qcolor.h>
 #include <qcontainerfwd.h>
 #include <qevent.h>
+#include <qmetaobject.h>
 #include <qnamespace.h>
 #include <qobject.h>
 #include <qpoint.h>
@@ -282,6 +283,9 @@ public:
 	[[nodiscard]] qs::window::WindowRenderControl* renderControl() const {
 		return this->mRenderControl;
 	}
+
+protected:
+	void connectNotify(const QMetaMethod& signal) override;
 
 private slots:
 	void onSceneGraphInitialized();

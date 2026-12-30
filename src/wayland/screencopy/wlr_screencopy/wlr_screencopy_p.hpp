@@ -31,6 +31,8 @@ public:
 	void updateTransform(bool previouslyUnset);
 
 protected:
+	void cancelFrame() override;
+
 	// clang-format off
 	void zwlr_screencopy_frame_v1_buffer(uint32_t format, uint32_t width, uint32_t height, uint32_t stride) override;
 	void zwlr_screencopy_frame_v1_linux_dmabuf(uint32_t format, uint32_t width, uint32_t height) override;

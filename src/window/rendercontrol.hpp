@@ -21,6 +21,8 @@ public:
 
 	// Commit surface state even without a repaint; see WaylandRenderControl::commitWithoutFrame().
 	virtual void requestCommit() = 0;
+	// Returns once no frame of this window is drawing.
+	virtual void waitForFrame() = 0;
 
 signals:
 	// Surface state was committed, with a new buffer if `buffer` is set.

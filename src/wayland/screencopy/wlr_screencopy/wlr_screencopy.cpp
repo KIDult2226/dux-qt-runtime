@@ -63,6 +63,10 @@ void WlrScreencopyContext::onScreenDestroyed() {
 	emit this->stopped();
 }
 
+void WlrScreencopyContext::cancelFrame() {
+	if (this->object()) this->destroy();
+}
+
 void WlrScreencopyContext::captureFrame() {
 	if (this->object()) return;
 

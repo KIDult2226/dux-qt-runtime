@@ -230,7 +230,7 @@ void DesktopEntry::updateState(const ParsedDesktopEntryData& newState) {
 
 void DesktopEntry::updateActions(const QVector<DesktopActionData>& newActions) {
 	auto old = this->mActions;
-	this->mActions.clear();
+	auto actions = QVector<DesktopAction*>();
 
 	for (const auto& d: newActions) {
 		DesktopAction* act = nullptr;
@@ -250,7 +250,12 @@ void DesktopEntry::updateActions(const QVector<DesktopActionData>& newActions) {
 		Qt::endPropertyUpdateGroup();
 
 		act->mEntries = d.entries;
-		this->mActions.append(act);
+		actions.append(act);
+	}
+
+	if (actions != this->mActions) {
+		this->mActions = actions;
+		emit this->actionsChanged();
 	}
 
 	for (auto* leftover: old) {
@@ -261,8 +266,6 @@ void DesktopEntry::updateActions(const QVector<DesktopActionData>& newActions) {
 void DesktopEntry::execute() const {
 	DesktopEntry::doExec(this->bCommand.value(), this->bWorkingDirectory.value());
 }
-
-bool DesktopEntry::isValid() const { return !this->bName.value().isEmpty(); }
 
 QVector<DesktopAction*> DesktopEntry::actions() const { return this->mActions; }
 
@@ -497,10 +500,12 @@ const QStringList& DesktopEntryManager::desktopPaths() {
 			dataHome = qEnvironmentVariable("HOME") + "/.local/share";
 		if (!dataHome.isEmpty()) dataPaths.append(dataHome + "/applications");
 
-		auto dataDirs = qEnvironmentVariable("XDG_DATA_DIRS");
-		if (dataDirs.isEmpty()) dataDirs = "/usr/local/share:/usr/share";
+		auto dataDirs = QStringList {"/usr/local/share", "/usr/share"};
+		auto systemDirs = qEnvironmentVariable("XDG_DATA_DIRS");
+		if (!systemDirs.isEmpty())
+			dataDirs = systemDirs.split(QDir::listSeparator(), Qt::SkipEmptyParts);
 
-		for (const auto& dir: dataDirs.split(':', Qt::SkipEmptyParts)) {
+		for (const auto& dir: dataDirs) {
 			dataPaths.append(dir + "/applications");
 		}
 
@@ -519,64 +524,42 @@ void DesktopEntryManager::onScanCompleted(const QList<ParsedDesktopEntryData>& s
 		}
 	});
 
+	emit this->aboutToUpdate();
+
+	// Directories are scanned from least to most important, so the last entry with an id counts.
+	auto winners = QHash<QString, const ParsedDesktopEntryData*>();
+
+	for (const auto& data: scanResults) {
+		if (data.hidden) {
+			qCDebug(logDesktopEntry) << "Masking hidden desktop entry" << data.id;
+			winners.remove(data.id);
+		} else if (data.name.isEmpty()) {
+			qCDebug(logDesktopEntry) << "Skipping desktop entry" << data.id;
+		} else {
+			winners.insert(data.id, &data);
+		}
+	}
+
 	auto oldEntries = this->desktopEntries;
 	auto newEntries = QHash<QString, DesktopEntry*>();
 	auto newLowercaseEntries = QHash<QString, DesktopEntry*>();
 
 	for (const auto& data: scanResults) {
-		auto lowerId = data.id.toLower();
-
-		if (data.hidden) {
-			if (auto* victim = newEntries.take(data.id)) victim->deleteLater();
-			newLowercaseEntries.remove(lowerId);
-
-			if (auto it = oldEntries.find(data.id); it != oldEntries.end()) {
-				it.value()->deleteLater();
-				oldEntries.erase(it);
-			}
-
-			qCDebug(logDesktopEntry) << "Masking hidden desktop entry" << data.id;
-			continue;
-		}
-
-		DesktopEntry* dentry = nullptr;
-
-		if (auto it = oldEntries.find(data.id); it != oldEntries.end()) {
-			dentry = it.value();
-			oldEntries.erase(it);
-			dentry->updateState(data);
-		} else {
-			dentry = new DesktopEntry(data.id, this);
-			dentry->updateState(data);
-		}
-
-		if (!dentry->isValid()) {
-			qCDebug(logDesktopEntry) << "Skipping desktop entry" << data.id;
-			if (!oldEntries.contains(data.id)) {
-				dentry->deleteLater();
-			}
-			continue;
-		}
-
+		if (winners.value(data.id) != &data) continue;
 		qCDebug(logDesktopEntry) << "Found desktop entry" << data.id;
 
-		auto conflictingId = newEntries.contains(data.id);
-
-		if (conflictingId) {
-			qCDebug(logDesktopEntry) << "Replacing old entry for" << data.id;
-			if (auto* victim = newEntries.take(data.id)) victim->deleteLater();
-			newLowercaseEntries.remove(lowerId);
-		}
-
+		auto* dentry = oldEntries.take(data.id);
+		if (!dentry) dentry = new DesktopEntry(data.id, this);
+		dentry->updateState(data);
 		newEntries.insert(data.id, dentry);
+
+		auto lowerId = data.id.toLower();
 
 		if (newLowercaseEntries.contains(lowerId)) {
 			qCInfo(logDesktopEntry).nospace()
 			    << "Multiple desktop entries have the same lowercased id " << lowerId
 			    << ". This can cause ambiguity when byId requests are not made with the correct case "
 			       "already.";
-
-			newLowercaseEntries.remove(lowerId);
 		}
 
 		newLowercaseEntries.insert(lowerId, dentry);
@@ -588,6 +571,9 @@ void DesktopEntryManager::onScanCompleted(const QList<ParsedDesktopEntryData>& s
 	auto newApplications = QVector<DesktopEntry*>();
 	for (auto* entry: this->desktopEntries.values())
 		if (!entry->bNoDisplay) newApplications.append(entry);
+
+	// A QHash changes its order when it grows. By id, no app moves when another one comes or goes.
+	std::ranges::sort(newApplications, {}, &DesktopEntry::mId);
 
 	this->mApplications.diffUpdate(newApplications);
 

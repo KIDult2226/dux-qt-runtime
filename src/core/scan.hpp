@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstddef>
+
 #include <qbytearray.h>
 #include <qcontainerfwd.h>
 #include <qdir.h>
@@ -13,17 +15,20 @@
 
 QS_DECLARE_LOGGING_CATEGORY(logQmlScanner);
 
+namespace qs::core {
+class ReadAhead;
+}
+
 // expects canonical paths
 class QmlScanner {
 public:
 	QmlScanner() = default;
 	QmlScanner(const QDir& rootPath): rootPath(rootPath) {}
 
-	void scanDir(const QDir& dir);
 	void scanQmlRoot(const QString& path);
 
 	QVector<QString> scannedFiles;
-	QHash<QString, QByteArray> fileHashes;
+	QHash<QString, size_t> fileHashes;
 	QHash<QString, QString> fileIntercepts;
 
 	struct ScanError {
@@ -43,9 +48,16 @@ private:
 	QSet<QString> visitedDirPaths;
 	QSet<QString> scannedDirs;
 	QSet<QString> scannedFileSet;
+	QSet<QString> followedPaths;
+	// Only their hash is needed, which can wait until read-ahead has them all.
+	QVector<QString> unreadJsFiles;
+
+	// Only set while scanning.
+	qs::core::ReadAhead* readAhead = nullptr;
 
 	bool markFileScanned(const QString& path);
 
+	void scanDir(const QDir& dir);
 	bool scanQmlFile(const QString& path, bool& singleton, bool& internal);
 	bool scanQmlJson(const QString& path);
 	[[nodiscard]] static QPair<QString, QString> jsonToQml(const QJsonValue& value, int indent = 0);

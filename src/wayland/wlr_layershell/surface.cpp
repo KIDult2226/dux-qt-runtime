@@ -14,6 +14,8 @@
 #include <qobject.h>
 #include <qrect.h>
 #include <qsize.h>
+#include <qtenvironmentvariables.h>
+#include <qtimer.h>
 #include <qtversionchecks.h>
 #include <qtypes.h>
 #include <qvariant.h>
@@ -84,9 +86,19 @@ toWaylandKeyboardFocus(const WlrKeyboardFocus::Enum& focus) noexcept {
 
 void LayerSurfaceBridge::commitState() {
 	if (!this->surface) return;
-	this->surface->commit();
+	if (!this->surface->commit()) return;
 
 	if (auto* window = qobject_cast<QsQuickWindowBase*>(this->parent())) window->requestCommit();
+}
+
+void LayerSurfaceBridge::hideSurface() {
+	this->hidden = true;
+	if (this->surface) this->surface->unmapForHide();
+}
+
+void LayerSurfaceBridge::remapSurface() {
+	this->hidden = false;
+	if (this->surface) this->surface->remapForShow();
 }
 
 void LayerSurfaceBridge::releaseKeyboardFocus() {
@@ -149,6 +161,19 @@ LayerSurfaceBridge* LayerSurfaceBridge::init(QWindow* window, LayerSurfaceState 
 	return bridge;
 }
 
+bool LayerSurfaceBridge::canReuse(const QScreen* screen) const {
+#if QT_VERSION < QT_VERSION_CHECK(6, 9, 0)
+	// Hiding the window destroys its wl_surface.
+	return true;
+#else
+	// Hyprland sends no wl_surface.leave when a layer surface unmaps, and no second enter for an
+	// output it never left. Qt would report an old screen for a wl_surface that visits several.
+	static const auto hyprland = qEnvironmentVariableIsSet("HYPRLAND_INSTANCE_SIGNATURE");
+	if (!hyprland || !this->mapped) return true;
+	return screen != nullptr && screen == this->mappedScreen;
+#endif
+}
+
 void LayerSurface::requestXdgActivationToken(quint32 serial) {
 	activation::requestXdgActivationToken(this->window(), serial);
 }
@@ -162,6 +187,9 @@ LayerSurface::LayerSurface(LayerShellIntegration* shell, QtWaylandClient::QWayla
 	if (this->bridge == nullptr) qFatal() << "LayerSurface created with null bridge";
 	const auto& s = this->bridge->state;
 
+	this->bridge->mapped = true;
+	this->bridge->mappedScreen = nullptr;
+
 	wl_output* output = nullptr; // NOLINT (include)
 	if (!s.compositorPickesScreen) {
 		auto* waylandScreen =
@@ -169,6 +197,7 @@ LayerSurface::LayerSurface(LayerShellIntegration* shell, QtWaylandClient::QWayla
 
 		if (waylandScreen != nullptr && !waylandScreen->isPlaceholder() && waylandScreen->output()) {
 			output = waylandScreen->output();
+			this->bridge->mappedScreen = qwindow->screen();
 		} else {
 			qWarning()
 			    << "Layershell screen does not correspond to a real screen. Letting the compositor pick.";
@@ -219,12 +248,95 @@ LayerSurface::~LayerSurface() {
 	this->destroy();
 }
 
+void LayerSurface::applyStateToCompositor() {
+	const auto& s = this->bridge->state;
+	auto* qwindow = this->qwindow();
+
+	if (!s.focusOnMap && !this->keyboardFocusHeld) this->holdKeyboardFocus(true);
+
+	auto size = constrainedSize(s.anchors, QHighDpi::toNativePixels(s.implicitSize, qwindow));
+	this->set_size(size.width(), size.height());
+	this->set_anchor(toWaylandAnchors(s.anchors));
+	this->set_margin(
+	    QHighDpi::toNativePixels(s.margins.top, qwindow),
+	    QHighDpi::toNativePixels(s.margins.right, qwindow),
+	    QHighDpi::toNativePixels(s.margins.bottom, qwindow),
+	    QHighDpi::toNativePixels(s.margins.left, qwindow)
+	);
+	this->set_layer(s.layer);
+	this->set_exclusive_zone(QHighDpi::toNativePixels(s.exclusiveZone, qwindow));
+	this->set_keyboard_interactivity(toWaylandKeyboardFocus(this->keyboardFocus()));
+	this->committed = s;
+	this->committed.keyboardFocus = this->keyboardFocus();
+}
+
+void LayerSurface::unmapForHide() {
+	this->surfaceShown = false;
+	if (this->unmapped) return;
+	this->unmapped = true;
+	this->configured = false;
+
+	if (this->predictionSync) {
+		wl_callback_destroy(this->predictionSync);
+		this->predictionSync = nullptr;
+	}
+	this->verifying = false;
+	++this->prediction;
+	this->bufferSize = QSize();
+	this->bufferScale = 0;
+
+	auto* window = this->window();
+	window->updateExposure();
+	// Drain the last frame callback before unmapping. Otherwise Qt's Wayland
+	// plugin times out the pending callback while hidden and refuses to expose
+	// the window again on remap. Do it on the next event loop turn so hiding a
+	// surface never blocks the caller.
+	if (this->unmapPending) return;
+	this->unmapPending = true;
+	const auto generation = ++this->unmapGeneration;
+	QTimer::singleShot(0, this, [this, generation] {
+		if (generation != this->unmapGeneration) return;
+		this->unmapPending = false;
+		if (!this->unmapped || this->surfaceShown) return;
+		this->finishUnmapForHide();
+	});
+}
+
+void LayerSurface::finishUnmapForHide() {
+	auto* window = this->window();
+	window->waitForFrameSync(100);
+	// A null buffer unmaps the layer surface while keeping its role alive,
+	// unlike QWindow::hide() which destroys and recreates the whole surface.
+	window->attach(nullptr, 0, 0);
+	window->commit();
+	window->display()->flushRequests();
+}
+
+void LayerSurface::remapForShow() {
+	if (this->unmapPending) {
+		this->unmapPending = false;
+		++this->unmapGeneration;
+		this->finishUnmapForHide();
+	}
+	if (!this->unmapped) return;
+	this->surfaceShown = true;
+	this->applyStateToCompositor();
+	auto* window = this->window();
+	// Commit without a buffer to ask the compositor for a configure, then map
+	// the existing layer surface again once configure arrives.
+	window->commit();
+	window->display()->flushRequests();
+}
+
 void LayerSurface::zwlr_layer_surface_v1_configure(quint32 serial, quint32 width, quint32 height) {
 	this->ack_configure(serial);
 
 	this->compositorSize = QSize(static_cast<qint32>(width), static_cast<qint32>(height));
 	if (!this->configured) {
+		if (!this->surfaceShown) return;
+		const auto remapped = this->unmapped;
 		this->configured = true;
+		this->unmapped = false;
 		this->size = this->compositorSize;
 		this->window()->resizeFromApplyConfigure(this->size);
 #if QT_VERSION < QT_VERSION_CHECK(6, 9, 0)
@@ -232,6 +344,9 @@ void LayerSurface::zwlr_layer_surface_v1_configure(quint32 serial, quint32 width
 #else
 		this->window()->updateExposure();
 #endif
+		if (remapped) {
+			if (auto* window = qobject_cast<QsQuickWindowBase*>(this->qwindow())) window->requestCommit();
+		}
 		return;
 	}
 
@@ -246,7 +361,12 @@ void LayerSurface::applyCompositorSize() {
 	this->window()->applyConfigureWhenPossible();
 }
 
-void LayerSurface::zwlr_layer_surface_v1_closed() { this->window()->window()->close(); }
+// Not QWindow::close(), which destroys the platform window but keeps the QWindow. Showing that again
+// maps an xdg_toplevel, as the layer shell integration is only set on the first platform window.
+void LayerSurface::zwlr_layer_surface_v1_closed() {
+	this->bridge->closed = true;
+	this->qwindow()->setVisible(false); // deletes this
+}
 
 bool LayerSurface::isExposed() const { return this->configured; }
 
@@ -259,9 +379,15 @@ qs::window::WindowRenderControl* LayerSurface::renderControl() {
 	return window ? window->renderControl() : nullptr;
 }
 
-void LayerSurface::commit() {
+bool LayerSurface::commit() {
 	const auto& p = this->bridge->state;
 	auto& c = this->committed;
+	if (!this->surfaceShown) {
+		c = p;
+		c.keyboardFocus = this->keyboardFocus();
+		return false;
+	}
+	auto changed = std::exchange(this->firstCommitPending, false);
 
 	if (p.implicitSize != c.implicitSize || p.anchors != c.anchors) {
 		auto size =
@@ -271,10 +397,12 @@ void LayerSurface::commit() {
 		    constrainedSize(c.anchors, QHighDpi::toNativePixels(c.implicitSize, this->qwindow())),
 		    size
 		);
+		changed = true;
 	}
 
 	if (p.anchors != c.anchors) {
 		this->set_anchor(toWaylandAnchors(p.anchors));
+		changed = true;
 	}
 
 	if (p.margins != c.margins) {
@@ -284,23 +412,29 @@ void LayerSurface::commit() {
 		    QHighDpi::toNativePixels(p.margins.bottom, this->qwindow()),
 		    QHighDpi::toNativePixels(p.margins.left, this->qwindow())
 		);
+		changed = true;
 	}
 
 	if (p.layer != c.layer) {
 		this->set_layer(p.layer);
+		changed = true;
 	}
 
 	if (p.exclusiveZone != c.exclusiveZone) {
 		this->set_exclusive_zone(QHighDpi::toNativePixels(p.exclusiveZone, this->qwindow()));
+		changed = true;
 	}
 
 	const auto keyboardFocus = this->keyboardFocus();
 	if (keyboardFocus != c.keyboardFocus) {
 		this->set_keyboard_interactivity(toWaylandKeyboardFocus(keyboardFocus));
+		changed = true;
 	}
 
+	if (!changed) return false;
 	c = p;
 	c.keyboardFocus = keyboardFocus;
+	return true;
 }
 
 // Otherwise the commit carrying the request attaches a buffer of the old size.

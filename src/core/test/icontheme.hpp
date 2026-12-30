@@ -1,6 +1,7 @@
 #pragma once
 
 #include <qobject.h>
+#include <qstringlist.h>
 #include <qtemporarydir.h>
 #include <qtmetamacros.h>
 
@@ -9,6 +10,7 @@ class TestIconTheme: public QObject {
 
 private slots:
 	void initTestCase();
+	void cleanup();
 	static void parsesRequests_data(); // NOLINT(readability-identifier-naming)
 	static void parsesRequests();
 	static void buildsRequests();
@@ -28,10 +30,24 @@ private slots:
 	void dropsCancelledScan();
 	void drawsRequestedPixels();
 	void drawsDefaultSize();
+	static void recolorsText_data(); // NOLINT(readability-identifier-naming)
+	void recolorsText();
+	void recolorsDefaultSize();
+	void recolorsFallback();
+	void keepsColorOfFiles();
+	void rulesOutMissingIcons_data(); // NOLINT(readability-identifier-naming)
+	void rulesOutMissingIcons();
+	void noticesInstalledIcon();
+	void noticesInstalledApplication();
 	void resolvesThemeIconOffMainThread();
 
 private:
 	[[nodiscard]] QString folderOf(const QString& theme) const;
+	static void rescan();
+	void indexLookupTheme() const;
+	void useColorTheme() const;
 
 	QTemporaryDir data;
+	QStringList themeSearchPaths;
+	QStringList looseSearchPaths;
 };

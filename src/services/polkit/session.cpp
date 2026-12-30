@@ -51,10 +51,14 @@ Session::Session(PolkitIdentity* identity, const QString& cookie, QObject* paren
 }
 
 Session::~Session() {
-	// Signals do not need to be disconnected explicitly. This happens during
-	// destruction of the gobject. Since we own the session object, we can be
-	// sure it is being destroyed after the unref.
-	g_object_unref(this->session);
+	// This can run while the session reports that it is completed, and up to version 127 polkit
+	// still uses the session after that.
+	g_signal_handlers_disconnect_by_data(this->session, this);
+	const auto release = [](gpointer session) -> gboolean {
+		g_object_unref(session);
+		return G_SOURCE_REMOVE;
+	};
+	g_idle_add(release, this->session);
 }
 
 void Session::initiate() { polkit_agent_session_initiate(this->session); }

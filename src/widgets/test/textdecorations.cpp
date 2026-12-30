@@ -1,6 +1,8 @@
 #include "textdecorations.hpp"
 #include <memory>
 
+#include <qabstracttextdocumentlayout.h>
+#include <qcoreapplication.h>
 #include <qlist.h>
 #include <qnamespace.h>
 #include <qobject.h>
@@ -17,6 +19,7 @@
 #include <qtextformat.h>
 #include <qtextlayout.h>
 #include <qtextobject.h>
+#include <qtextoption.h>
 #include <qtversionchecks.h>
 #include <qtypes.h>
 #include <qvariant.h>
@@ -136,6 +139,78 @@ void TestTextDecorations::formatsLeaveTextAlone() {
 
 	QCOMPARE(spy.count(), 0);
 	QCOMPARE(document->availableUndoSteps(), undoSteps);
+}
+
+void TestTextDecorations::colorsMoveNoOtherLine() {
+	auto editor = Editor();
+	auto* document = editor.text();
+	document->setPlainText(QStringLiteral("one\ntwo\nthree"));
+
+	auto entry = QVariantMap();
+	entry.insert(QStringLiteral("color"), QStringLiteral("#ff0000"));
+	editor.decorations.setPalette({entry});
+
+	auto edits = QSignalSpy(&editor.decorations, &TextDecorations::contentsChanged);
+	auto* layout = document->documentLayout();
+	auto layouts = QSignalSpy(layout, &QAbstractTextDocumentLayout::update);
+	auto repaints = QSignalSpy(layout, &QAbstractTextDocumentLayout::updateBlock);
+
+	QVERIFY(editor.decorations.setLine(0, {0, 2, 0}, {}, {}));
+	QVERIFY(editor.decorations.setLine(2, {1, 3, 0}, {}, {}));
+	QCOMPARE(repaints.count(), 2);
+	QCOMPARE(layouts.count(), 0);
+
+	// The formatted lines are not part of the next edit.
+	editor.decorations.replace(5, 5, QStringLiteral("x"));
+	QCOMPARE(edits.count(), 1);
+	QCOMPARE(edits.at(0), (QVariantList {5, 0, 1}));
+
+	layouts.clear();
+	editor.decorations.clear();
+	QCOMPARE(repaints.count(), 4);
+	QCOMPARE(layouts.count(), 0);
+}
+
+void TestTextDecorations::boldLinesMoveTheLinesBelow() {
+	auto text = QString();
+	for (auto i = 1; i < 60; i++) text += QString(i, u'i') + QStringLiteral(" word\n");
+
+	auto entry = QVariantMap();
+	entry.insert(QStringLiteral("bold"), true);
+
+	// Bold wraps some lines earlier in the narrow editor and widens them in the wide one.
+	for (auto width: {200, 5000}) {
+		auto editor = Editor();
+		auto* document = editor.text();
+		editor.item->setWidth(width);
+		editor.item->setProperty("wrapMode", QTextOption::WrapAtWordBoundaryOrAnywhere);
+		document->setPlainText(text);
+		editor.decorations.setPalette({entry});
+
+		auto tops = [&] {
+			auto positions = QList<qreal>();
+			for (auto block = document->begin(); block.isValid(); block = block.next())
+				positions.append(document->documentLayout()->blockBoundingRect(block).top());
+			return positions;
+		};
+
+		auto checkLayout = [&] {
+			auto shown = tops();
+			QCoreApplication::processEvents();
+			auto shownWidth = document->idealWidth();
+			document->markContentsDirty(0, document->characterCount());
+			QCOMPARE(shown, tops());
+			QCOMPARE(shownWidth, document->idealWidth());
+		};
+
+		auto plain = tops();
+		for (auto line = 0; line < 60; line += 2) editor.decorations.setLine(line, {0, 100, 0}, {}, {});
+		checkLayout();
+
+		editor.decorations.clear();
+		QCOMPARE(tops(), plain);
+		checkLayout();
+	}
 }
 
 void TestTextDecorations::textKeepsRawCharacters() {

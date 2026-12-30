@@ -102,14 +102,66 @@ void WlrLayershell::connectBridge(LayerSurfaceBridge* bridge) {
 	this->bridge = bridge;
 
 	if (bridge) {
+		this->surfaceHidden = bridge->isHidden();
 		QObject::connect(this->bridge, &QObject::destroyed, this, &WlrLayershell::onBridgeDestroyed);
+	} else {
+		this->surfaceHidden = false;
 	}
 }
 
-void WlrLayershell::onBridgeDestroyed() { this->bridge = nullptr; }
+void WlrLayershell::onBridgeDestroyed() {
+	this->bridge = nullptr;
+	this->surfaceHidden = false;
+}
 
-// The stock render loop can attach a buffer to a reused surface before its role is configured.
 bool WlrLayershell::deleteOnInvisible() const { return !qs::window::WindowRenderControl::enabled(); }
+
+void WlrLayershell::setVisibleDirect(bool visible) {
+	if (!qs::window::WindowRenderControl::enabled()) {
+		ProxyWindowBase::setVisibleDirect(visible);
+		return;
+	}
+
+	if (visible) {
+		if (this->window == nullptr) {
+			ProxyWindowBase::setVisibleDirect(true);
+			return;
+		}
+		if (!this->window->isVisible()) {
+			this->surfaceHidden = false;
+			if (this->bridge) this->bridge->remapSurface();
+			ProxyWindowBase::setVisibleDirect(true);
+			emit this->visibleChanged();
+			return;
+		}
+		if (!this->surfaceHidden) {
+			ProxyWindowBase::setVisibleDirect(true);
+			return;
+		}
+		this->surfaceHidden = false;
+		this->bBackerVisibility = true;
+		this->polishItems();
+		if (this->bridge) this->bridge->remapSurface();
+		emit this->visibleChanged();
+		return;
+	}
+
+	if (this->window == nullptr) {
+		ProxyWindowBase::setVisibleDirect(false);
+		return;
+	}
+	if (this->surfaceHidden) return;
+
+	this->surfaceHidden = true;
+	this->bBackerVisibility = false;
+	if (this->bridge) this->bridge->hideSurface();
+	emit this->visibleChanged();
+}
+
+bool WlrLayershell::isVisibleDirect() const {
+	if (this->surfaceHidden) return false;
+	return ProxyWindowBase::isVisibleDirect();
+}
 
 void WlrLayershell::polishItems() {
 	this->ProxyWindowBase::polishItems();

@@ -6,3 +6,4 @@ endfunction()
 
 qs_test(textdecorations textdecorations.cpp)
 qs_test(textminimap textminimap.cpp)
+qs_test(gesturephysics gesturephysics.cpp)

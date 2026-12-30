@@ -184,7 +184,7 @@ private:
 	void onConnectedChanged();
 
 	DBusBluezDeviceInterface* mInterface = nullptr;
-	QDBusInterface* mBatteryInterface = nullptr;
+	QDBusAbstractInterface* mBatteryInterface = nullptr;
 
 	// clang-format off
 	Q_OBJECT_BINDABLE_PROPERTY(BluetoothDevice, QString, bAddress, &BluetoothDevice::addressChanged);

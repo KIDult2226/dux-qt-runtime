@@ -118,6 +118,25 @@ void normalizeRadii(double& tl, double& tr, double& bl, double& br, double w, do
 	br *= std::min(bottomScale, rightScale);
 }
 
+// Larger than any surface, and keeps grown regions within the 32 bit coordinates of QRegion.
+constexpr qint32 MAX_MARGIN = 0xffff;
+
+QRegion grown(const QRegion& region, qint32 margin) {
+	if (margin == 0 || region.isEmpty()) return region;
+
+	// Doubling shifts need far fewer unions than growing each rect on its own.
+	auto result = region.translated(-margin, -margin);
+	for (qint32 left = margin * 2, shift = 1; left > 0;) {
+		auto step = std::min(shift, left);
+		result += result.translated(step, 0);
+		result += result.translated(0, step);
+		left -= step;
+		shift += step;
+	}
+
+	return result;
+}
+
 } // namespace
 
 PendingRegion::PendingRegion(QObject* parent): QObject(parent) {
@@ -133,6 +152,7 @@ PendingRegion::PendingRegion(QObject* parent): QObject(parent) {
 	QObject::connect(this, &PendingRegion::topRightRadiusChanged, this, &PendingRegion::changed);
 	QObject::connect(this, &PendingRegion::bottomLeftRadiusChanged, this, &PendingRegion::changed);
 	QObject::connect(this, &PendingRegion::bottomRightRadiusChanged, this, &PendingRegion::changed);
+	QObject::connect(this, &PendingRegion::marginChanged, this, &PendingRegion::changed);
 	QObject::connect(this, &PendingRegion::childrenChanged, this, &PendingRegion::changed);
 }
 
@@ -156,9 +176,14 @@ void PendingRegion::setItem(QQuickItem* item) {
 	emit this->itemChanged();
 }
 
-void PendingRegion::onItemDestroyed() { this->mItem = nullptr; }
+void PendingRegion::onItemDestroyed() {
+	this->mItem = nullptr;
+	emit this->itemChanged();
+}
 
-void PendingRegion::onChildDestroyed() { this->mRegions.removeAll(this->sender()); }
+void PendingRegion::onChildDestroyed() {
+	if (this->mRegions.removeAll(this->sender()) != 0) emit this->childrenChanged();
+}
 
 qreal PendingRegion::radius() const { return this->mRadius; }
 
@@ -231,6 +256,15 @@ void PendingRegion::setBottomRightRadius(qreal radius) {
 void PendingRegion::resetBottomRightRadius() {
 	this->mCornerOverrides &= ~BottomRight;
 	emit this->bottomRightRadiusChanged();
+}
+
+qint32 PendingRegion::margin() const { return this->mMargin; }
+
+void PendingRegion::setMargin(qint32 margin) {
+	margin = std::clamp(margin, 0, MAX_MARGIN);
+	if (margin == this->mMargin) return;
+	this->mMargin = margin;
+	emit this->marginChanged();
 }
 
 QQmlListProperty<PendingRegion> PendingRegion::regions() {
@@ -340,7 +374,7 @@ QRegion PendingRegion::build(Bound bound) const {
 		region = childRegion->applyTo(region);
 	}
 
-	return region;
+	return grown(region, this->mMargin);
 }
 
 QRegion PendingRegion::buildBounded(Bound bound) const {
@@ -384,7 +418,7 @@ QRegion PendingRegion::buildBounded(Bound bound) const {
 		region = childRegion->applyTo(region, bound);
 	}
 
-	return region;
+	return grown(region, this->mMargin);
 }
 
 QRegion PendingRegion::applyTo(QRegion& region, Bound bound) const {
@@ -420,9 +454,7 @@ void PendingRegion::regionsAppend(QQmlListProperty<PendingRegion>* prop, Pending
 	auto* self = static_cast<PendingRegion*>(prop->object); // NOLINT
 	if (!region) return;
 
-	QObject::connect(region, &QObject::destroyed, self, &PendingRegion::onChildDestroyed);
-	QObject::connect(region, &PendingRegion::changed, self, &PendingRegion::childrenChanged);
-
+	self->connectChild(region);
 	self->mRegions.append(region);
 
 	emit self->childrenChanged();
@@ -450,10 +482,9 @@ qsizetype PendingRegion::regionsCount(QQmlListProperty<PendingRegion>* prop) {
 void PendingRegion::regionsRemoveLast(QQmlListProperty<PendingRegion>* prop) {
 	auto* self = static_cast<PendingRegion*>(prop->object); // NOLINT
 
-	auto* last = self->mRegions.last();
-	if (last != nullptr) QObject::disconnect(last, nullptr, self, nullptr);
+	auto* last = self->mRegions.takeLast();
+	if (!self->mRegions.contains(last)) QObject::disconnect(last, nullptr, self, nullptr);
 
-	self->mRegions.removeLast();
 	emit self->childrenChanged();
 }
 
@@ -464,9 +495,21 @@ void PendingRegion::regionsReplace(
 ) {
 	auto* self = static_cast<PendingRegion*>(prop->object); // NOLINT
 
+	if (!region) return;
+
 	auto* old = self->mRegions.at(i);
-	if (old != nullptr) QObject::disconnect(old, nullptr, self, nullptr);
+	if (old == region) return;
 
 	self->mRegions.replace(i, region);
+	if (!self->mRegions.contains(old)) QObject::disconnect(old, nullptr, self, nullptr);
+
+	self->connectChild(region);
 	emit self->childrenChanged();
+}
+
+void PendingRegion::connectChild(PendingRegion* child) {
+	// clang-format off
+	QObject::connect(child, &QObject::destroyed, this, &PendingRegion::onChildDestroyed, Qt::UniqueConnection);
+	QObject::connect(child, &PendingRegion::changed, this, &PendingRegion::childrenChanged, Qt::UniqueConnection);
+	// clang-format on
 }

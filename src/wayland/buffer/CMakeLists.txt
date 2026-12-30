@@ -5,6 +5,8 @@ find_package(VulkanHeaders REQUIRED)
 
 qt_add_library(quickshell-wayland-buffer STATIC
 	manager.cpp
+	copyfence.cpp
+	livenode.cpp
 	dmabuf.cpp
 	shm.cpp
 )

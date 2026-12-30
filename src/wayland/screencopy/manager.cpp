@@ -1,6 +1,11 @@
 #include "manager.hpp"
+#include <cstdint>
 
+#include <qguiapplication.h>
+#include <qguiapplication_platform.h>
 #include <qobject.h>
+#include <qtmetamacros.h>
+#include <wayland-client-protocol.h>
 
 #include "build.hpp"
 
@@ -27,6 +32,33 @@
 #endif
 
 namespace qs::wayland::screencopy {
+
+ScreencopyContext::~ScreencopyContext() {
+	if (this->takingBack) wl_callback_destroy(this->takingBack);
+}
+
+void ScreencopyContext::takeBackFrontbuffer() {
+	if (this->takingBack) return;
+
+	static const wl_callback_listener listener = {
+	    .done = [](void* data, wl_callback* callback, uint32_t /*time*/) {
+		    auto* self = static_cast<ScreencopyContext*>(data);
+		    wl_callback_destroy(callback);
+		    self->takingBack = nullptr;
+		    self->mSwapchain.takeBackFrontbuffer();
+		    emit self->frontbufferTakenBack();
+	    },
+	};
+
+	this->cancelFrame();
+	this->mSwapchain.setReuseFrontbuffer(false);
+
+	// Captures are drawn while the compositor handles requests or repaints, so it is done with the
+	// buffer when it answers.
+	auto* display = qGuiApp->nativeInterface<QNativeInterface::QWaylandApplication>()->display();
+	this->takingBack = wl_display_sync(display);
+	wl_callback_add_listener(this->takingBack, &listener, this);
+}
 
 ScreencopyContext* ScreencopyManager::createContext(QObject* object, bool paintCursors) {
 	if (auto* screen = qobject_cast<QuickshellScreenInfo*>(object)) {

@@ -37,8 +37,13 @@ struct AuthRequest {
 	//! Callbacks for the listener
 	ListenerCb* cb;
 
+	//! Answers the request. Only one answer may be given.
 	void complete();
 	void cancel(const QString& reason);
+
+private:
+	//! The cancellable may be gone once the request is answered.
+	void disconnectCancellable();
 };
 
 //! Callback interface for PolkitAgent listener events.
@@ -50,6 +55,8 @@ public:
 
 	//! Called when the agent registration is complete.
 	virtual void registerComplete(bool success) = 0;
+	//! Called when PolKit went away and took the registration with it.
+	virtual void registrationLost() {}
 	//! Called when an authentication request is initiated by PolKit.
 	virtual void initiateAuthentication(AuthRequest* request) = 0;
 	//! Called when an authentication request is cancelled by PolKit before completion.
@@ -69,6 +76,8 @@ G_DECLARE_FINAL_TYPE(QsPolkitAgent, qs_polkit_agent, QS, POLKIT_AGENT, PolkitAge
 QsPolkitAgent* qs_polkit_agent_new(qs::service::polkit::ListenerCb* cb);
 void qs_polkit_agent_register(QsPolkitAgent* agent, const char* path);
 void qs_polkit_agent_unregister(QsPolkitAgent* agent);
+// Unregisters and stops calling back. The agent may outlive its owner while it is being registered.
+void qs_polkit_agent_detach(QsPolkitAgent* agent);
 
 // NOLINTEND(readability-identifier-naming)
 

@@ -61,6 +61,10 @@ void HyprlandScreencopyContext::onToplevelDestroyed() {
 	emit this->stopped();
 }
 
+void HyprlandScreencopyContext::cancelFrame() {
+	if (this->object()) this->destroy();
+}
+
 void HyprlandScreencopyContext::captureFrame() {
 	if (this->object()) return;
 

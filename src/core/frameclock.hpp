@@ -25,10 +25,15 @@ public:
 		const auto millisecond = now / 1000000;
 		if (millisecond == this->lastSample) return false;
 		this->lastSample = millisecond;
+		this->retrying = false;
 		return true;
 	}
 
+	// Until the next sample, delay() ends at the first millisecond sample() accepts.
+	void retry() { this->retrying = true; }
+
 	[[nodiscard]] std::int64_t delay(std::int64_t now) const {
+		if (this->retrying) return std::max<std::int64_t>(1, (this->lastSample + 1) * 1000000 - now);
 		if (this->pending.empty()) return this->fallbackPeriod;
 		const auto deadline = std::ranges::min(std::views::values(this->pending));
 		return std::max<std::int64_t>(1, deadline - now);
@@ -37,6 +42,7 @@ public:
 	void reset() {
 		this->pending.clear();
 		this->lastSample = -1;
+		this->retrying = false;
 	}
 
 private:
@@ -46,6 +52,7 @@ private:
 	std::unordered_map<const void*, std::int64_t> pending;
 	std::int64_t lastSample = -1;
 	std::int64_t fallbackPeriod = 33333333;
+	bool retrying = false;
 };
 
 } // namespace qs::core

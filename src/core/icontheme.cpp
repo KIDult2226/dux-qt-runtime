@@ -2,31 +2,41 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <memory>
 #include <utility>
 
+#include <private/qguiapplication_p.h>
+#include <private/qiconloader_p.h>
 #include <qchar.h>
 #include <qcontainerfwd.h>
 #include <qcoreapplication.h>
 #include <qcoreevent.h>
+#include <qdatetime.h>
 #include <qdeadlinetimer.h>
 #include <qdir.h>
 #include <qdiriterator.h>
-#include <qfile.h>
+#include <qdirlisting.h>
 #include <qfileinfo.h>
 #include <qhash.h>
 #include <qicon.h>
+#include <qiconengine.h>
+#include <qlist.h>
 #include <qlogging.h>
 #include <qloggingcategory.h>
 #include <qnamespace.h>
 #include <qobject.h>
 #include <qobjectdefs.h>
+#include <qpa/qplatformtheme.h>
+#include <qsettings.h>
 #include <qstandardpaths.h>
 #include <qstring.h>
+#include <qstringbuilder.h>
 #include <qstringlist.h>
 #include <qstringview.h>
 #include <qtenvironmentvariables.h>
 #include <qthreadpool.h>
 #include <qtimer.h>
+#include <qtimezone.h>
 #include <qtmetamacros.h>
 #include <qtypes.h>
 
@@ -47,6 +57,8 @@ constexpr qint64 SIZE_STEP = 2;
 constexpr qint64 PLAIN_SVG_SCORE = 1;
 // Covers the largest icons a shell draws at a scale of 2.
 constexpr qint64 PREFERRED_RASTER_SIZE = 384;
+// Lifts a png over the svgs of its theme and context: QtSvg ignores clipPath (QTBUG-118854).
+constexpr qint64 PREFERRED_PNG_SCORE = 200000;
 // Larger sizes tie. Keeps every size score below SCALABLE_SCORE.
 constexpr qint64 LARGEST_RANKED_SIZE = 16384;
 // Bounds size * scale.
@@ -69,29 +81,22 @@ struct ScanResult {
 	QHash<QString, qint64> scores;
 };
 
+// Read the way Qt does: a name can hold spaces, and only the [Icon Theme] section counts.
 QStringList inheritedThemes(const QString& indexPath) {
-	auto file = QFile(indexPath);
-	if (!file.open(QFile::ReadOnly)) return {};
-
-	while (!file.atEnd()) {
-		const auto line = QString::fromUtf8(file.readLine());
-		if (!line.startsWith("Inherits=")) continue;
-		return line.sliced(9).trimmed().remove('"').replace(',', ' ').split(' ', Qt::SkipEmptyParts);
-	}
-
-	return {};
+	const auto index = QSettings(indexPath, QSettings::IniFormat);
+	return index.value("Icon Theme/Inherits").toStringList();
 }
 
 bool isThemeName(const QString& name) {
 	return !name.isEmpty() && name != "." && name != ".." && !name.contains('/');
 }
 
-QStringList searchDirs(const QString& theme, const QStringList& baseDirs) {
+// Where the themes, the ones they inherit and hicolor can be, whether or not they are there.
+QStringList themeDirs(QStringList queue, const QStringList& baseDirs) {
 	auto themes = QStringList();
-	auto queue = QStringList(theme);
 
-	while (!queue.isEmpty()) {
-		const auto current = queue.takeFirst();
+	while (!queue.isEmpty() || !themes.contains("hicolor")) {
+		const auto current = queue.isEmpty() ? QString("hicolor") : queue.takeFirst().trimmed();
 		if (!isThemeName(current) || themes.contains(current)) continue;
 		themes.append(current);
 
@@ -103,14 +108,9 @@ QStringList searchDirs(const QString& theme, const QStringList& baseDirs) {
 		}
 	}
 
-	if (!themes.contains("hicolor")) themes.append("hicolor");
-
 	auto dirs = QStringList();
 	for (const auto& name: std::as_const(themes)) {
-		for (const auto& base: baseDirs) {
-			const auto dir = base + '/' + name;
-			if (QFileInfo(dir).isDir()) dirs.append(dir);
-		}
+		for (const auto& base: baseDirs) dirs.append(QDir::cleanPath(base + '/' + name));
 	}
 
 	return dirs;
@@ -137,7 +137,10 @@ ScanDirs scanDirs(const QString& theme) {
 
 	baseDirs.removeDuplicates();
 	looseDirs.removeDuplicates();
-	return {.search = searchDirs(theme, baseDirs), .loose = looseDirs};
+
+	auto search = themeDirs({theme}, baseDirs);
+	search.removeIf([](const QString& dir) { return !QFileInfo(dir).isDir(); });
+	return {.search = search, .loose = looseDirs};
 }
 
 qsizetype skipDigits(QStringView text, qsizetype from) {
@@ -207,10 +210,12 @@ struct DirectoryScores {
 	qint64 raster = 0;
 	// A vector's size is the size it was designed for.
 	qint64 vector = 0;
+	bool preferredPng = false;
 };
 
-// Application icons win over other contexts, then earlier themes, then scalable and large sizes.
-DirectoryScores directoryScores(const QString& directory, const ScanDirs& dirs) {
+// Application icons win over other contexts, then earlier themes, then preferred pngs, then
+// scalable and large sizes.
+DirectoryScores directoryScores(const QString& directory, qsizetype rootEnd, const ScanDirs& dirs) {
 	const auto count = dirs.search.size() + dirs.loose.size();
 	auto score = std::clamp<qint64>(count - chainIndex(directory, dirs), 0, 99) * CHAIN_SCORE;
 
@@ -222,23 +227,26 @@ DirectoryScores directoryScores(const QString& directory, const ScanDirs& dirs) 
 	    "/actions/",
 	});
 
-	const auto inDirectory = [&](const QString& context) { return directory.contains(context); };
-	if (directory.contains("/apps/")) score += APPLICATION_SCORE;
-	else if (directory.contains("/categories/")) score += CATEGORY_SCORE;
-	else if (std::ranges::any_of(contexts, inDirectory)) score += CONTEXT_SCORE;
+	const auto folder = QStringView(directory).sliced(rootEnd);
+	const auto inFolder = [&](const QString& context) { return folder.contains(context); };
+	if (folder.contains(u"/apps/")) score += APPLICATION_SCORE;
+	else if (folder.contains(u"/categories/")) score += CATEGORY_SCORE;
+	else if (std::ranges::any_of(contexts, inFolder)) score += CONTEXT_SCORE;
 
-	if (directory.contains("/scalable/")) {
+	if (folder.contains(u"/scalable/")) {
 		return {.raster = score + SCALABLE_SCORE, .vector = score + SCALABLE_SCORE};
 	}
 
-	const auto segments = QStringView(directory).split(u'/', Qt::SkipEmptyParts);
+	const auto segments = folder.split(u'/', Qt::SkipEmptyParts);
 	for (const auto segment: segments) {
 		const auto named = segmentSize(segment);
 		if (named.size < 0) continue;
 
+		const auto pixels = named.size * named.scale;
 		return {
-		    .raster = score + sizeScore(named.size * named.scale),
+		    .raster = score + sizeScore(pixels),
 		    .vector = score + sizeScore(named.size),
+		    .preferredPng = pixels >= PREFERRED_RASTER_SIZE && !folder.contains(u"/symbolic/"),
 		};
 	}
 
@@ -253,24 +261,57 @@ bool isNameChar(QChar c) {
 	return code == u'_' || code == u'.' || code == u'+' || code == u'-';
 }
 
-void addFile(ScanResult& result, const QString& path, qint64 directoryScore) {
-	const auto separator = path.lastIndexOf('/') + 1;
-	const auto extension = path.lastIndexOf('.');
-	if (extension <= separator) return;
-
-	const auto name = QStringView(path).sliced(separator, extension - separator);
-	if (!std::ranges::all_of(name, isNameChar)) return;
-
-	const auto key = name.toString();
-	// Plain svg wins ties: some callers only read plain svg.
-	auto score = directoryScore;
-	if (path.endsWith(".svg")) score += SVG_SCORE + PLAIN_SVG_SCORE;
-	else if (path.endsWith(".svgz")) score += SVG_SCORE;
-	if (score <= result.scores.value(key, -1)) return;
-
-	result.scores.insert(key, score);
-	result.files.insert(key, path);
+bool isSymbolicName(QStringView name) {
+	return name.endsWith(u"-symbolic") || name.endsWith(u"-symbolic-rtl")
+	    || name.endsWith(u"-symbolic-ltr") || name.endsWith(u".symbolic");
 }
+
+// The icon a file holds, or nothing.
+QStringView iconName(QStringView file, const QStringList& suffixes) {
+	const auto extension = file.lastIndexOf(u'.');
+	if (extension <= 0 || !suffixes.contains(file.sliced(extension + 1))) return {};
+
+	const auto name = file.first(extension);
+	return std::ranges::all_of(name, isNameChar) ? name : QStringView();
+}
+
+qint64 fileScore(QStringView file, QStringView icon, const DirectoryScores& scores) {
+	// Plain svg wins ties: some callers only read plain svg.
+	if (file.endsWith(u".svg")) return scores.vector + SVG_SCORE + PLAIN_SVG_SCORE;
+	if (file.endsWith(u".svgz")) return scores.vector + SVG_SCORE;
+	if (scores.preferredPng && file.endsWith(u".png") && !isSymbolicName(icon))
+		return scores.raster + PREFERRED_PNG_SCORE;
+	return scores.raster;
+}
+
+// The icons and folders in a directory. The names share one string: a theme can have 90,000, and
+// freeing that many small ones leaves holes the heap can't return.
+struct Listing {
+	struct Entry {
+		qsizetype start = 0;
+		qint32 size = 0;
+		// Zero for a folder.
+		qint32 iconSize = 0;
+		bool linked = false;
+	};
+
+	QString names;
+	QList<Entry> entries;
+
+	void add(QStringView name, qsizetype iconSize, bool linked) {
+		this->entries.append({
+		    .start = this->names.size(),
+		    .size = static_cast<qint32>(name.size()),
+		    .iconSize = static_cast<qint32>(iconSize),
+		    .linked = linked,
+		});
+		this->names.append(name);
+	}
+
+	[[nodiscard]] QStringView name(const Entry& entry) const {
+		return QStringView(this->names).sliced(entry.start, entry.size);
+	}
+};
 
 // Walks directories much like find -L does: links are followed, so a directory is scanned under
 // the paths that reach it, up to a limit, and one that contains itself is skipped.
@@ -284,9 +325,14 @@ struct Scan {
 	ScanResult result;
 	QStringList ancestors;
 	QHash<QString, int> linkWalks;
+	// By canonical path. Themes link whole folders, so many are walked more than once.
+	QHash<QString, Listing> listings;
+	qsizetype rootEnd = 0;
 
 	void root(const QString& path, const QStringList& suffixes, bool recursive) {
 		this->linkWalks.clear();
+		this->listings.clear();
+		this->rootEnd = path.size();
 		this->directory(path, suffixes, recursive, false);
 	}
 
@@ -297,39 +343,138 @@ struct Scan {
 		if (linked && ++this->linkWalks[canonical] > MAX_WALKS_PER_LINK_TARGET) return;
 		this->ancestors.append(canonical);
 
-		const auto scores = directoryScores(path + '/', this->dirs);
-		const auto filters = QDir::Dirs | QDir::Files | QDir::Hidden | QDir::NoDotAndDotDot;
-		auto iter = QDirIterator(path, filters);
+		const auto scores = directoryScores(path + '/', this->rootEnd, this->dirs);
+		auto listing = this->listings.constFind(canonical);
+		if (listing == this->listings.constEnd()) {
+			listing = this->listings.insert(canonical, this->list(path, suffixes));
+		}
+		// A copy: the folders below add their own listings.
+		const auto listed = *listing;
 
-		while (iter.hasNext() && !this->cancelled) {
-			const auto entry = iter.next();
-			const auto info = iter.fileInfo();
-
-			if (info.isDir()) {
-				if (recursive) this->directory(entry, suffixes, recursive, info.isSymLink());
-				continue;
-			}
-
-			const auto suffix = info.suffix();
-			if (!suffixes.contains(suffix)) continue;
-
-			const auto vector = suffix == "svg" || suffix == "svgz";
-			addFile(this->result, entry, vector ? scores.vector : scores.raster);
+		for (const auto& entry: listed.entries) {
+			if (this->cancelled) break;
+			const auto name = listed.name(entry);
+			if (entry.iconSize > 0 && !this->addFile(path, name, entry, scores)) continue;
+			if (recursive) this->directory(path % u'/' % name, suffixes, recursive, entry.linked);
 		}
 
 		this->ancestors.removeLast();
 	}
+
+	// Most file systems tell the type along with the name, so only a link costs a stat. One named
+	// like an icon is left to addFile(), which often needs none.
+	Listing list(const QString& path, const QStringList& suffixes) {
+		auto listing = Listing();
+
+		for (const auto& entry: QDirListing(path, QDirListing::IteratorFlag::IncludeHidden)) {
+			if (this->cancelled) break;
+			const auto name = entry.fileName();
+			const auto linked = entry.isSymLink();
+			const auto iconSize = iconName(name, suffixes).size();
+
+			if (iconSize > 0 && (linked || entry.isFile())) {
+				listing.add(name, iconSize, linked);
+			} else if (entry.isDir()) {
+				listing.add(name, 0, linked);
+			}
+		}
+
+		return listing;
+	}
+
+	// Keeps the file if it beats the ones seen for its icon. Returns true if it was a link to a folder.
+	// One that wouldn't beat them is not looked at, so a folder behind it is skipped.
+	bool addFile(
+	    const QString& directory,
+	    QStringView file,
+	    const Listing::Entry& entry,
+	    const DirectoryScores& scores
+	) {
+		const auto icon = file.first(entry.iconSize);
+		const auto score = fileScore(file, icon, scores);
+		const auto known = QString::fromRawData(icon.data(), icon.size());
+		if (score <= this->result.scores.value(known, -1)) return false;
+
+		const auto path = QString(directory % u'/' % file);
+
+		if (entry.linked) {
+			const auto target = QFileInfo(path);
+			if (target.isDir()) return true;
+			if (!target.exists()) return false;
+		}
+
+		const auto key = icon.toString();
+		this->result.scores.insert(key, score);
+		this->result.files.insert(key, path);
+		return false;
+	}
 };
+
+// The time of the last change, which no tool can set back, unlike the time of modification. The
+// same value every time for a folder that does not exist.
+qint64 changedTime(const QString& path) {
+	return QFileInfo(path).metadataChangeTime(QTimeZone::UTC).toMSecsSinceEpoch();
+}
+
+// Qt's search paths come from the platform theme, and can name compiled in icons.
+bool scansAll(const ScanDirs& dirs, const QStringList& paths) {
+	return std::ranges::all_of(paths, [&](const QString& path) {
+		return dirs.search.contains(path) || dirs.loose.contains(path) || !QFileInfo(path).isDir();
+	});
+}
+
+// Applications may add icons to the user's hicolor without touching the theme's own folder, as
+// package managers do.
+QStringList userIconFolders() {
+	auto folders = QStringList();
+
+	const auto dataHome = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
+	const auto userThemes = {QDir::homePath() + "/.icons/hicolor", dataHome + "/icons/hicolor"};
+	for (const auto& theme: userThemes) {
+		auto iter =
+		    QDirIterator(theme, QDir::Dirs | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
+		while (iter.hasNext()) folders.append(iter.next());
+	}
+
+	return folders;
+}
+
+// Whether Qt takes theme icons from the theme's folders and nowhere else. The platform theme may
+// have its own icon engine, as KDE's does.
+bool usesThemeFolders(const QString& icon) {
+	static const auto isLoader = [&] {
+		const auto* platform = QGuiApplicationPrivate::platformTheme();
+		if (!platform) return false;
+		const auto engine = std::unique_ptr<QIconEngine>(platform->createIconEngine(icon));
+		return engine && engine->key() == "QIconLoaderEngine";
+	}();
+
+	// A theme that is an icon font or an engine plugin has no valid XDG theme of its name.
+	return isLoader && QIconLoader::instance()->theme().isValid();
+}
 } // namespace
 
 IconThemeScanner::IconThemeScanner(IconThemeIndex* index, QString theme)
     : index(index)
-    , theme(std::move(theme)) {
+    , theme(std::move(theme))
+    , themePaths(QIcon::themeSearchPaths())
+    , loosePaths(QIcon::fallbackSearchPaths())
+    , fallbackTheme(index->fallbackTheme) {
 	this->setAutoDelete(true);
 }
 
 void IconThemeScanner::run() {
 	const auto dirs = scanDirs(this->theme);
+
+	// Before the scan, so a change during it is noticed.
+	auto folders = IconThemeIndex::FolderTimes();
+	auto paths = themeDirs({this->theme, this->fallbackTheme}, this->themePaths);
+	for (const auto& path: this->loosePaths) paths.append(QDir::cleanPath(path));
+
+	if (scansAll(dirs, paths)) {
+		for (const auto& path: paths + userIconFolders()) folders.emplaceBack(path, changedTime(path));
+	}
+
 	auto scan = Scan(dirs, this->index->scanCancelled);
 
 	for (const auto& dir: dirs.search) scan.root(dir, {"svg", "svgz", "png"}, true);
@@ -337,8 +482,11 @@ void IconThemeScanner::run() {
 
 	QMetaObject::invokeMethod(
 	    this->index,
-	    [index = this->index, theme = this->theme, files = std::move(scan.result.files)]() mutable {
-		    index->onScanCompleted(theme, std::move(files));
+	    [index = this->index,
+	     theme = this->theme,
+	     files = std::move(scan.result.files),
+	     folders = std::move(folders)]() mutable {
+		    index->onScanCompleted(theme, std::move(files), std::move(folders));
 	    },
 	    Qt::QueuedConnection
 	);
@@ -449,7 +597,7 @@ void IconThemeIndex::index(const QString& theme) {
 
 		QObject::connect(
 		    DesktopEntryManager::instance(),
-		    &DesktopEntryManager::applicationsChanged,
+		    &DesktopEntryManager::aboutToUpdate,
 		    this,
 		    &IconThemeIndex::onApplicationsChanged
 		);
@@ -478,11 +626,16 @@ void IconThemeIndex::scan() {
 	this->scanInProgress = true;
 	this->scanQueued = false;
 	this->scanCancelled = false;
+	this->fallbackTheme = QIcon::fallbackThemeName();
 	auto* scanner = new IconThemeScanner(this, this->indexedTheme);
 	QThreadPool::globalInstance()->start(scanner);
 }
 
-void IconThemeIndex::onScanCompleted(const QString& theme, QHash<QString, QString> files) {
+void IconThemeIndex::onScanCompleted(
+    const QString& theme,
+    QHash<QString, QString> files,
+    FolderTimes folders
+) {
 	this->scanInProgress = false;
 
 	// A cancelled scan is partial, even if its theme was set again since. It left scanQueued set.
@@ -504,10 +657,50 @@ void IconThemeIndex::onScanCompleted(const QString& theme, QHash<QString, QStrin
 	}
 	if (current && !changed) this->unchangedUntil = QDeadlineTimer(UNCHANGED_RESCAN_DELAY);
 
+	if (current) {
+		this->folders = std::move(folders);
+		this->checkedCurrent = false;
+	}
+
 	if (current && changed) {
 		qCDebug(logIconTheme) << "Indexed" << count << "icons of" << theme;
 		emit this->revisionChanged();
 	}
 
 	if (this->scanQueued) this->scan();
+}
+
+bool IconThemeIndex::rulesOut(const QString& icon) {
+	if (this->mRevision == 0 || this->scanInProgress || this->rescanTimer.isActive()) return false;
+	if (this->folders.isEmpty() || this->indexedTheme != QIcon::themeName()) return false;
+	// The index leaves out names with other characters, and Qt reads a name with a slash as a path.
+	if (icon.isEmpty() || !std::ranges::all_of(icon, isNameChar)) return false;
+
+	// Qt draws "a-b-c" with the icon of "a-b" or "a" if it has to.
+	auto name = icon;
+	while (!name.isEmpty()) {
+		if (this->files.contains(name)) return false;
+		name.truncate(std::max<qsizetype>(name.lastIndexOf('-'), 0));
+	}
+
+	if (!usesThemeFolders(icon)) return false;
+	if (this->isCurrent()) return true;
+
+	this->onApplicationsChanged();
+	return false;
+}
+
+// Checked once per pass of the event loop: a list of icons is looked up in one go.
+bool IconThemeIndex::isCurrent() {
+	if (this->checkedCurrent) return true;
+	if (this->fallbackTheme != QIcon::fallbackThemeName()) return false;
+
+	const auto unchanged = [](const auto& folder) {
+		return changedTime(folder.first) == folder.second;
+	};
+	if (!std::ranges::all_of(this->folders, unchanged)) return false;
+
+	this->checkedCurrent = true;
+	QMetaObject::invokeMethod(this, [this] { this->checkedCurrent = false; }, Qt::QueuedConnection);
+	return true;
 }

@@ -400,7 +400,10 @@ QString QuickshellGlobal::iconPath(const QString& icon) {
 }
 
 QString QuickshellGlobal::iconPath(const QString& icon, bool check) {
-	if (check && QIcon::fromTheme(icon).isNull()) return "";
+	if (check && (IconThemeIndex::instance()->rulesOut(icon) || QIcon::fromTheme(icon).isNull())) {
+		return "";
+	}
+
 	return IconImageProvider::requestString(icon);
 }
 
@@ -408,7 +411,9 @@ QString QuickshellGlobal::iconPath(const QString& icon, const QString& fallback)
 	return IconImageProvider::requestString(icon, "", fallback);
 }
 
-bool QuickshellGlobal::hasThemeIcon(const QString& icon) { return QIcon::hasThemeIcon(icon); }
+bool QuickshellGlobal::hasThemeIcon(const QString& icon) {
+	return !IconThemeIndex::instance()->rulesOut(icon) && QIcon::hasThemeIcon(icon);
+}
 
 QString QuickshellGlobal::iconFile(const QString& icon) {
 	return IconThemeIndex::instance()->file(icon);

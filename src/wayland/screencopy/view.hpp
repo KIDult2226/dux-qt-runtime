@@ -103,6 +103,10 @@ private:
 	bool mLive = false;
 	ScreencopyContext* context = nullptr;
 	bool completed = false;
+	bool contextChanged = false;
+	// A captureFrame() that has not been answered.
+	bool frameWanted = false;
+	QMetaObject::Connection copyFence;
 };
 
 } // namespace qs::wayland::screencopy

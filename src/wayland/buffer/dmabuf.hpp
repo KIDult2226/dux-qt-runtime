@@ -34,6 +34,11 @@ class WlBufferManagerPrivate;
 namespace qs::wayland::buffer::dmabuf {
 
 class LinuxDmabufManager;
+
+// A sync file for the GL commands issued so far, or -1 without EGL_ANDROID_native_fence_sync. Must
+// be called from render thread.
+int createNativeFence();
+
 class FourCCStr {
 public:
 	explicit FourCCStr(uint32_t code)
@@ -154,6 +159,7 @@ public:
 		return QSize(static_cast<int>(this->width), static_cast<int>(this->height));
 	}
 
+	[[nodiscard]] bool copyFences() const override { return this->mCopyFences; }
 	[[nodiscard]] bool isCompatible(const WlBufferRequest& request) const override;
 	[[nodiscard]] WlBufferQSGTexture* createQsgTexture(QQuickWindow* window) const override;
 	[[nodiscard]] int createRenderFence(QRhi* rhi) const override;
@@ -178,6 +184,7 @@ private:
 	uint32_t height = 0;
 	bool usedImplicitModifier = false;
 	bool renderTarget = false;
+	bool mCopyFences = false;
 
 	friend class LinuxDmabufManager;
 	friend QDebug& operator<<(QDebug& debug, const WlDmaBuffer* buffer);
@@ -248,6 +255,7 @@ public:
 
 	bool initRenderFormats(QQuickWindow* window);
 	bool initRenderFormatsFromPlatformDisplay();
+	[[nodiscard]] bool softwareRendering() const { return this->software; }
 
 private:
 	bool initRenderFormatsGl(QQuickWindow* window);
@@ -262,6 +270,9 @@ private:
 	// Subset of renderFormats for WlBufferRequest::dmabuf::renderTarget.
 	LinuxDmabufFormatSelection targetFormats;
 	std::string renderNode;
+	bool software = false;
+	// If createNativeFence() works, which takes OpenGL.
+	bool nativeFences = false;
 	QList<LinuxDmabufTranche> tranches;
 	QList<std::weak_ptr<GbmDevice>> gbmDevices;
 	WlBufferManagerPrivate* manager;

@@ -9,6 +9,8 @@
 #include <qjsvalue.h>
 #include <qlist.h>
 #include <qlogging.h>
+#include <qnamespace.h>
+#include <qnumeric.h>
 #include <qobject.h>
 #include <qstring.h>
 #include <qtest.h>
@@ -285,6 +287,64 @@ void TestScriptModel::comparisonModes() {
 	observer.clear();
 	model.setValues({makeValue()});
 	QCOMPARE_EQ(observer.operations(), OpList());
+}
+
+void TestScriptModel::longListsStayFast() {
+	QJSEngine engine;
+
+	const auto lists = engine.evaluate(R"(
+		var reads = 0;
+		const row = id => ({ get key() { reads++; return id; } });
+		const range = start => Array.from({ length: 300 }, (_, i) => row(start + i));
+		[range(0), range(1000), range(1000).reverse()]
+	)");
+	QCOMPARE(lists.property("length").toInt(), 3);
+
+	ScriptModel model;
+	model.setObjectProp("key");
+
+	for (auto list = 0; list != 3; list++) {
+		QJSValueList values;
+		for (auto i = 0; i != 300; i++) values.append(lists.property(list).property(i));
+		QCOMPARE(values.last().property("key").isNumber(), true);
+
+		engine.evaluate("reads = 0");
+		model.setValues(values);
+		QCOMPARE_LT(engine.evaluate("reads").toInt(), 300 * 10);
+		QVERIFY(qjsValueListsEqual(model.values(), values));
+	}
+}
+
+void TestScriptModel::changedDuringUpdate() {
+	QJSEngine engine;
+	auto row = [&](const QString& key) {
+		auto value = engine.newObject();
+		value.setProperty("key", key);
+		return value;
+	};
+
+	const auto a = row("a");
+	const auto b = row("b");
+	const auto c = row("c");
+	const auto d = row("d");
+
+	ScriptModel model;
+	auto modelTester = QAbstractItemModelTester(&model);
+	model.setValues({a, b, QJSValue(qQNaN())});
+
+	QObject::connect(
+	    &model,
+	    &QAbstractItemModel::rowsRemoved,
+	    &model,
+	    [&] {
+		    model.setValues({d, c, a});
+		    model.setObjectProp("key");
+	    },
+	    Qt::SingleShotConnection
+	);
+
+	model.setValues({b, c, d});
+	QVERIFY(qjsValueListsEqual(model.values(), {d, c, a}));
 }
 
 void TestScriptModel::dataUpdated_data() {

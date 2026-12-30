@@ -1,12 +1,16 @@
 #include "view.hpp"
+#include <utility>
 
 #include <qnamespace.h>
 #include <qobject.h>
+#include <qpointer.h>
 #include <qqmlinfo.h>
 #include <qquickitem.h>
+#include <qquickwindow.h>
 #include <qsize.h>
 #include <qtmetamacros.h>
 
+#include "../buffer/copyfence.hpp"
 #include "../buffer/manager.hpp"
 #include "../buffer/qsg.hpp"
 #include "manager.hpp"
@@ -82,6 +86,8 @@ void ScreencopyView::setLive(bool live) {
 	}
 
 	this->mLive = live;
+	// Goes back to the full picture.
+	if (!live) this->update();
 	emit this->liveChanged();
 }
 
@@ -110,6 +116,13 @@ void ScreencopyView::createContext() {
 	    &ScreencopyView::onFrameCaptured
 	);
 
+	QObject::connect(
+	    this->context,
+	    &ScreencopyContext::frontbufferTakenBack,
+	    this,
+	    &QQuickItem::update
+	);
+
 	this->context->captureFrame();
 }
 
@@ -117,27 +130,36 @@ void ScreencopyView::destroyContext(bool update) {
 	const auto hadContext = this->context != nullptr;
 	delete this->context;
 	this->context = nullptr;
+	this->contextChanged = true;
+	this->frameWanted = false;
 	this->bHasContent = false;
 	this->bSourceSize = QSize();
 	if (hadContext && update) this->update();
 }
 
 void ScreencopyView::captureFrame() {
-	if (this->context) this->context->captureFrame();
-	else qmlWarning(this) << "Cannot capture frame, as no recording context is ready.";
+	if (this->context) {
+		this->frameWanted = true;
+		this->context->captureFrame();
+	} else qmlWarning(this) << "Cannot capture frame, as no recording context is ready.";
 }
 
 void ScreencopyView::onFrameCaptured() {
 	this->setFlag(QQuickItem::ItemHasContents);
 	this->update();
 
-	const auto& frontbuffer = this->context->swapchain().frontbuffer();
+	this->frameWanted = false;
+
+	// Handlers of the changes below can replace the context.
+	const auto context = QPointer(this->context);
+	const auto* frontbuffer = context->swapchain().frontbuffer();
+	if (!frontbuffer) return;
 
 	auto size = frontbuffer->size();
 	if (frontbuffer->transform.flipSize()) size.transpose();
 
 	this->bSourceSize = size;
-	this->bHasContent = true;
+	if (context && context == this->context) this->bHasContent = true;
 }
 
 void ScreencopyView::componentComplete() {
@@ -164,10 +186,16 @@ void ScreencopyView::onBuffersReady() {
 }
 
 QSGNode* ScreencopyView::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData* /*unused*/) {
-	if (!this->context || !this->bHasContent) {
+	if (!this->context || !this->bHasContent || !this->context->swapchain().frontbuffer()) {
 		delete oldNode;
 		this->setFlag(QQuickItem::ItemHasContents, false);
 		return nullptr;
+	}
+
+	// Nodes know their buffers by address, which a new context can use again.
+	if (std::exchange(this->contextChanged, false)) {
+		delete oldNode;
+		oldNode = nullptr;
 	}
 
 	auto* node = static_cast<buffer::WlBufferQSGDisplayNode*>(oldNode); // NOLINT
@@ -176,12 +204,37 @@ QSGNode* ScreencopyView::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData* 
 		node = new buffer::WlBufferQSGDisplayNode(this->window());
 	}
 
-	const auto& swapchain = this->context->swapchain();
+	auto& swapchain = this->context->swapchain();
 	node->syncSwapchain(swapchain);
 	node->setRect(this->boundingRect());
 	node->setFiltering(QSGTexture::Linear); // NOLINT (misc-include-cleaner)
 
-	if (this->mLive) this->context->captureFrame();
+	using LiveSync = buffer::WlBufferQSGDisplayNode::LiveSync;
+	const auto sync = node->syncLive(swapchain, this, this->mLive);
+
+	if (sync == LiveSync::Lent) {
+		this->context->takeBackFrontbuffer();
+	} else if (sync != LiveSync::Kept) {
+		// Whatever was copied before no longer is what is displayed.
+		QObject::disconnect(this->copyFence);
+		swapchain.setReuseFrontbuffer(false);
+	}
+
+	if (sync == LiveSync::Copied) {
+		// Without a fence there will be a second buffer again.
+		this->copyFence = QObject::connect(
+		    buffer::CopyFence::ofSync(this->window()),
+		    &buffer::CopyFence::passed,
+		    this->context,
+		    [this](bool ok) {
+			    this->context->swapchain().setReuseFrontbuffer(ok);
+			    if (this->mLive) this->context->captureFrame();
+		    }
+		);
+	} else if (sync == LiveSync::Shown && (this->mLive || this->frameWanted)) {
+		this->context->captureFrame();
+	}
+
 	return node;
 }
 

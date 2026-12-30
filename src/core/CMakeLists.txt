@@ -12,6 +12,7 @@ qt_add_library(quickshell-core STATIC
 	singleton.cpp
 	generation.cpp
 	scan.cpp
+	readahead.cpp
 	scanenv.cpp
 	qsintercept.cpp
 	incubator.cpp
@@ -47,6 +48,7 @@ qt_add_library(quickshell-core STATIC
 	diskcache.cpp
 	streamreader.cpp
 	debuginfo.cpp
+	pagedrop.cpp
 )
 
 qt_add_qml_module(quickshell-core

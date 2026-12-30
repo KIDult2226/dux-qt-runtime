@@ -62,6 +62,9 @@ namespace {
 QS_LOGGING_CATEGORY(logDamage, "quickshell.window.damage", QtWarningMsg);
 constexpr qsizetype MAX_DAMAGE_RECTS = 32;
 
+// Used by materials of our own that draw a plain texture, like buffer::LiveMaterial.
+constexpr auto* TEXTURE_SHADER = ":/qt-project.org/scenegraph/shaders_ng/texture.vert.qsb";
+
 // Glyph shader allowlist for listedShader(); windowRect() adds the pixel margin.
 constexpr auto GLYPH_SHADERS = std::array {
     ":/qt-project.org/scenegraph/shaders_ng/textmask.vert.qsb",
@@ -211,7 +214,7 @@ private:
 
 	// What a shader draws: its vertices, or vertices it moves along their normals by a pixel
 	// (Normals) and the stroke width (Expanding).
-	enum class Bounds : quint8 { Unknown, Vertices, Normals, Expanding };
+	enum class Bounds : quint8 { Unknown, Vertices, Glyphs, Normals, Expanding };
 
 	Bounds shaderBounds(QSGGeometryNode* node, bool glyph, QSGMaterial* material);
 	Bounds listedShader(QSGMaterial* material);
@@ -265,12 +268,12 @@ SceneDamageTracker::shaderBounds(QSGGeometryNode* node, bool glyph, QSGMaterial*
 	}
 
 	if (glyph) {
-		return this->listedShader(material) == Bounds::Vertices ? Bounds::Vertices : Bounds::Unknown;
+		return this->listedShader(material) == Bounds::Glyphs ? Bounds::Vertices : Bounds::Unknown;
 	}
 
 	if (!dynamic_cast<QSGShaderEffectNode*>(node)) {
 		const auto bounds = this->listedShader(material);
-		return bounds == Bounds::Vertices ? Bounds::Unknown : bounds;
+		return bounds == Bounds::Glyphs ? Bounds::Unknown : bounds;
 	}
 
 	// RequiresFullMatrix marks custom vertex shaders; see QSGRhiShaderEffectNode::syncMaterial().
@@ -292,7 +295,8 @@ SceneDamageTracker::Bounds SceneDamageTracker::listedShader(QSGMaterial* materia
 	};
 
 	auto bounds = Bounds::Unknown;
-	if (listed(GLYPH_SHADERS)) bounds = Bounds::Vertices;
+	if (file == TEXTURE_SHADER) bounds = Bounds::Vertices;
+	else if (listed(GLYPH_SHADERS)) bounds = Bounds::Glyphs;
 	else if (listed(CURVE_SHADERS)) bounds = Bounds::Normals;
 	else if (listed(EXPANDING_SHADERS)) bounds = Bounds::Expanding;
 	else qCDebug(logDamage) << "Unrecognized vertex shader:" << file;

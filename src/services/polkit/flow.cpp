@@ -4,7 +4,10 @@
 #include <qlist.h>
 #include <qlogging.h>
 #include <qloggingcategory.h>
+#include <qnamespace.h>
 #include <qobject.h>
+#include <qobjectdefs.h>
+#include <qpointer.h>
 #include <qproperty.h>
 #include <qqmlinfo.h>
 #include <qtmetamacros.h>
@@ -39,35 +42,33 @@ AuthFlow::AuthFlow(AuthRequest* request, QList<Identity*>&& identities, QObject*
 AuthFlow::~AuthFlow() { delete this->mRequest; };
 
 void AuthFlow::setSelectedIdentity(Identity* identity) {
-	if (this->bSelectedIdentity.value() == identity) return;
+	if (this->answered || this->bSelectedIdentity.value() == identity) return;
 	if (!identity) {
 		qmlWarning(this) << "Cannot set selected identity to null.";
 		return;
 	}
+
+	// Null once a handler has started another session.
+	const QPointer<Session> session = this->currentSession;
 	this->bSelectedIdentity = identity;
-	this->currentSession->cancel();
-	this->setupSession();
-}
+	if (!session || this->answered) return;
 
-void AuthFlow::cancelFromAgent() {
-	if (!this->currentSession) return;
+	// Cancelling reports a failed attempt, which would start another session.
+	QObject::disconnect(session, nullptr, this, nullptr);
+	session->cancel();
 
-	qCDebug(logPolkitState) << "cancelling authentication request from agent";
-
-	// Session cancel can immediately call the cancel handler, which also
-	// performs property updates.
+	// The open prompt is for the password of the other user.
 	Qt::beginPropertyUpdateGroup();
-	this->bIsCancelled = true;
-	this->currentSession->cancel();
+	this->bIsResponseRequired = false;
+	this->bInputPrompt = QString();
+	this->bResponseVisible = false;
 	Qt::endPropertyUpdateGroup();
 
-	emit this->authenticationRequestCancelled();
-
-	this->mRequest->cancel("Authentication request cancelled by agent.");
+	if (session && !this->answered) this->setupSession();
 }
 
 void AuthFlow::submit(const QString& value) {
-	if (!this->currentSession) return;
+	if (!this->currentSession || this->answered) return;
 
 	qCDebug(logPolkitState) << "submitting response to authentication request";
 
@@ -80,19 +81,27 @@ void AuthFlow::submit(const QString& value) {
 	Qt::endPropertyUpdateGroup();
 }
 
+void AuthFlow::cancelFromAgent() {
+	this->cancel("Authentication request cancelled by agent.", true);
+}
+
 void AuthFlow::cancelAuthenticationRequest() {
-	if (!this->currentSession) return;
+	this->cancel("Authentication request cancelled by user.", false);
+}
 
-	qCDebug(logPolkitState) << "cancelling authentication request by user request";
+void AuthFlow::cancel(const QString& reason, bool fromAgent) {
+	if (!this->currentSession || this->answered) return;
 
-	// Session cancel can immediately call the cancel handler, which also
-	// performs property updates.
-	Qt::beginPropertyUpdateGroup();
-	this->bIsCancelled = true;
+	qCDebug(logPolkitState) << "cancelling authentication request:" << reason;
+
+	this->answered = true;
 	this->currentSession->cancel();
-	Qt::endPropertyUpdateGroup();
+	this->mRequest->cancel(reason);
 
-	this->mRequest->cancel("Authentication request cancelled by user.");
+	const QPointer<AuthFlow> self(this);
+	this->bIsCancelled = true;
+	if (self && fromAgent) emit this->authenticationRequestCancelled();
+	if (self) this->bIsCompleted = true;
 }
 
 void AuthFlow::setupSession() {
@@ -110,10 +119,31 @@ void AuthFlow::setupSession() {
 	QObject::connect(this->currentSession, &Session::completed, this, &AuthFlow::completed);
 	QObject::connect(this->currentSession, &Session::showError, this, &AuthFlow::showError);
 	QObject::connect(this->currentSession, &Session::showInfo, this, &AuthFlow::showInfo);
+
+	this->sessionAsked = false;
+	this->sessionAge.invalidate();
 	this->currentSession->initiate();
+	this->sessionAge.start();
+}
+
+void AuthFlow::giveUp() {
+	if (this->answered) return;
+
+	qCWarning(
+	    logPolkitState
+	) << "cannot authenticate, as the session ended before it asked for anything";
+
+	this->answered = true;
+	this->mRequest->cancel("Could not start authentication.");
+
+	const QPointer<AuthFlow> self(this);
+	this->bFailed = true;
+	if (self) this->bIsCompleted = true;
 }
 
 void AuthFlow::request(const QString& message, bool echo) {
+	this->sessionAsked = true;
+
 	Qt::beginPropertyUpdateGroup();
 	this->bIsResponseRequired = true;
 	this->bInputPrompt = message;
@@ -122,28 +152,39 @@ void AuthFlow::request(const QString& message, bool echo) {
 }
 
 void AuthFlow::completed(bool gainedAuthorization) {
+	// Cancelling ends the session as well.
+	if (this->answered) return;
+
 	qCDebug(logPolkitState) << "authentication session completed, gainedAuthorization ="
-	                        << gainedAuthorization << ", isCancelled =" << this->bIsCancelled.value();
+	                        << gainedAuthorization;
 
 	if (gainedAuthorization) {
-		Qt::beginPropertyUpdateGroup();
-		this->bIsCompleted = true;
-		this->bIsSuccessful = true;
-		Qt::endPropertyUpdateGroup();
-
+		this->answered = true;
 		this->mRequest->complete();
 
-		emit this->authenticationSucceeded();
-	} else if (this->bIsCancelled.value()) {
-		Qt::beginPropertyUpdateGroup();
-		this->bIsCompleted = true;
-		this->bIsSuccessful = false;
-		Qt::endPropertyUpdateGroup();
+		// Completing comes last, as it brings up the next request.
+		const QPointer<AuthFlow> self(this);
+		this->bIsSuccessful = true;
+		if (self) emit this->authenticationSucceeded();
+		if (self) this->bIsCompleted = true;
+	} else if (!this->sessionAsked
+	           && (!this->sessionAge.isValid() || this->sessionAge.elapsed() < 1000))
+	{
+		// It failed at once, and another session would as well. One that took longer may have waited
+		// for a finger or a security key. This one may have been started by the constructor, so wait
+		// until the agent knows this flow.
+		QMetaObject::invokeMethod(
+		    this->currentSession,
+		    [this]() { this->giveUp(); },
+		    Qt::QueuedConnection
+		);
 	} else {
+		// Null once a handler has started another session.
+		const QPointer<Session> session = this->currentSession;
 		this->bFailed = true;
 		emit this->authenticationFailed();
 
-		this->setupSession();
+		if (session && !this->answered) this->setupSession();
 	}
 }
 

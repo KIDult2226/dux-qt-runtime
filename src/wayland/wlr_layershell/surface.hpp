@@ -3,6 +3,8 @@
 #include <private/qwaylandshellsurface_p.h>
 #include <private/qwaylandwindow_p.h>
 #include <qobject.h>
+#include <qpointer.h>
+#include <qscreen.h>
 #include <qsize.h>
 #include <qtclasshelpermacros.h>
 #include <qtwaylandclientexports.h>
@@ -40,6 +42,9 @@ public:
 	LayerSurfaceState state;
 
 	void commitState();
+	void hideSurface();
+	void remapSurface();
+	[[nodiscard]] bool isHidden() const { return this->hidden; }
 	void releaseKeyboardFocus();
 	void withdrawKeyboardFocus();
 
@@ -49,10 +54,20 @@ public:
 	// Creates or reuses a bridge on the given window and returns if it compatible, otherwise nullptr.
 	static LayerSurfaceBridge* init(QWindow* window, LayerSurfaceState state);
 
+	// If the hidden window can be shown again, on the given screen or one the compositor picks if null.
+	[[nodiscard]] bool canReuse(const QScreen* screen) const;
+	// If the compositor closed the surface. The window is replaced instead of shown again.
+	[[nodiscard]] bool isClosed() const { return this->closed; }
+
 private:
 	explicit LayerSurfaceBridge(QWindow* parent): QObject(parent) {}
 
 	LayerSurface* surface = nullptr;
+	bool closed = false;
+	bool mapped = false;
+	// Null if the compositor picked the screen, or if the screen is gone.
+	QPointer<QScreen> mappedScreen;
+	bool hidden = false;
 
 	friend class LayerSurface;
 };
@@ -74,11 +89,15 @@ public:
 
 	void attachPopup(QtWaylandClient::QWaylandShellSurface* popup) override;
 
-	void commit();
+	bool commit();
+	void unmapForHide();
+	void finishUnmapForHide();
+	void remapForShow();
 	void releaseKeyboardFocus();
 	void withdrawKeyboardFocus();
 
 private:
+	void applyStateToCompositor();
 	void zwlr_layer_surface_v1_configure(quint32 serial, quint32 width, quint32 height) override;
 	void zwlr_layer_surface_v1_closed() override;
 
@@ -97,7 +116,10 @@ private:
 	[[nodiscard]] WlrKeyboardFocus::Enum keyboardFocus() const;
 
 	LayerSurfaceBridge* bridge;
+	bool firstCommitPending = true;
 	bool configured = false;
+	bool unmapped = false;
+	bool surfaceShown = true;
 	QSize size;
 	QSize compositorSize;
 	quint32 prediction = 0;
@@ -107,6 +129,8 @@ private:
 	QMetaObject::Connection commitConnection;
 	bool keyboardFocusHeld = false;
 	bool awaitingMap = false;
+	bool unmapPending = false;
+	quint64 unmapGeneration = 0;
 	QSize bufferSize;
 	qreal bufferScale = 0;
 

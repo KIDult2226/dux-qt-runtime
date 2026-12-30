@@ -26,6 +26,8 @@ public:
 	void captureFrame() override;
 
 protected:
+	void cancelFrame() override;
+
 	// clang-format off
 	void hyprland_toplevel_export_frame_v1_buffer(uint32_t format, uint32_t width, uint32_t height, uint32_t stride) override;
 	void hyprland_toplevel_export_frame_v1_linux_dmabuf(uint32_t format, uint32_t width, uint32_t height) override;

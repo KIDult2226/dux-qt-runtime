@@ -35,6 +35,7 @@ public:
 	void initiateAuthentication(AuthRequest* request) override;
 	void cancelAuthentication(AuthRequest* request) override;
 	void registerComplete(bool success) override;
+	void registrationLost() override;
 
 	void cancelAllRequests(const QString& reason);
 
@@ -47,10 +48,10 @@ private:
 
 	static PolkitAgentImpl* instance;
 
-	/// Start handling of the next authentication request in the queue.
+	/// Start handling of the next authentication request in the queue, unless one is active.
 	void activateAuthenticationRequest();
-	/// Finalize and remove the current authentication request.
-	void finishAuthenticationRequest();
+	/// Finalize and remove an authentication request, and start the next one.
+	void finishAuthenticationRequest(AuthFlow* flow);
 
 	GObjectRef<QsPolkitAgent> listener;
 	PolkitAgent* qmlAgent = nullptr;
