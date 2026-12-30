@@ -242,6 +242,7 @@ protected:
 	);
 
 private:
+	void applyHdrSurfaceFormat();
 	void updateMask();
 };
 

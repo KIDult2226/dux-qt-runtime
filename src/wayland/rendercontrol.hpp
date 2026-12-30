@@ -88,9 +88,9 @@ class SurfaceBufferPool {
 public:
 	explicit SurfaceBufferPool(WaylandRenderControl* control): control(control) {}
 
-	[[nodiscard]] bool available(QSize size, bool alpha) const;
-	// Requires available(size, alpha).
-	SurfaceBuffer* acquire(QSize size, bool alpha);
+	[[nodiscard]] bool available(QSize size, bool alpha, bool hdr) const;
+	// Requires available(size, alpha, hdr).
+	SurfaceBuffer* acquire(QSize size, bool alpha, bool hdr);
 	bool prepare(
 	    QQuickWindow* window,
 	    QRhi* rhi,
@@ -115,7 +115,7 @@ private:
 	static void onRelease(void* data, wl_buffer* buffer);
 	static const wl_buffer_listener LISTENER;
 
-	SurfaceBuffer* create(QSize size, bool alpha);
+	SurfaceBuffer* create(QSize size, bool alpha, bool hdr);
 	bool releaseShared();
 
 	std::vector<std::unique_ptr<SurfaceBuffer>> buffers;

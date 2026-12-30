@@ -6,7 +6,11 @@
 
 #include <private/qquickitem_p.h>
 #include <private/qquickwindow_p.h>
+#ifdef QS_WAYLAND
+#include <private/qwaylandwindow_p.h>
+#endif
 #include <qcontainerfwd.h>
+#include <qcolorspace.h>
 #include <qcoreevent.h>
 #include <qevent.h>
 #include <qguiapplication.h>
@@ -141,13 +145,19 @@ void ProxyWindowBase::ensureQWindow() {
 		if (opaque) format.setAlphaBufferSize(0);
 		else format.setAlphaBufferSize(8);
 
+		if (this->qsSurfaceFormat.hdr) {
+			format.setColorSpace(QColorSpace(QColorSpace::Bt2100Pq));
+		}
+
 		if (enableDebug) format.setOption(QSurfaceFormat::DebugContext);
 		if (disableVSync) format.setSwapInterval(0);
 
 		format.setSwapBehavior(QSurfaceFormat::DoubleBuffer);
-		format.setRedBufferSize(8);
-		format.setGreenBufferSize(8);
-		format.setBlueBufferSize(8);
+		if (!this->qsSurfaceFormat.hdr) {
+			format.setRedBufferSize(8);
+			format.setGreenBufferSize(8);
+			format.setBlueBufferSize(8);
+		}
 	}
 
 	this->mSurfaceFormat = format;
@@ -526,12 +536,38 @@ void ProxyWindowBase::setMask(PendingRegion* mask) {
 void ProxyWindowBase::setSurfaceFormat(QsSurfaceFormat format) {
 	if (format == this->qsSurfaceFormat) return;
 	if (this->window != nullptr) {
-		qmlWarning(this) << "Cannot set window surface format.";
+		if (format.opaqueModified && format.opaque != this->qsSurfaceFormat.opaque) {
+			qmlWarning(this) << "Cannot change window opacity after creation.";
+			return;
+		}
+		const bool hdrChanged = format.hdr != this->qsSurfaceFormat.hdr;
+		this->qsSurfaceFormat = format;
+		if (hdrChanged) this->applyHdrSurfaceFormat();
+		emit this->surfaceFormatChanged();
 		return;
 	}
 
 	this->qsSurfaceFormat = format;
 	emit this->surfaceFormatChanged();
+}
+
+void ProxyWindowBase::applyHdrSurfaceFormat() {
+	if (this->window == nullptr) return;
+
+	auto format = this->window->requestedFormat();
+	format.setColorSpace(this->qsSurfaceFormat.hdr
+	    ? QColorSpace(QColorSpace::Bt2100Pq)
+	    : QColorSpace(QColorSpace::SRgb));
+	this->window->setFormat(format);
+
+	// Qt's Wayland client can replace the surface image description at runtime.
+#ifdef QS_WAYLAND
+	if (auto* waylandWindow
+	    = dynamic_cast<QtWaylandClient::QWaylandWindow*>(this->window->handle())) {
+		waylandWindow->initializeColorSpace();
+	}
+#endif
+	this->window->update();
 }
 
 bool ProxyWindowBase::updatesEnabled() const { return this->mUpdatesEnabled; }

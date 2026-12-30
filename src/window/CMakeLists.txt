@@ -36,6 +36,11 @@ target_link_libraries(quickshell-window PRIVATE
 	Qt::Core Qt::Gui Qt::Quick Qt6::QuickPrivate
 )
 
+if (WAYLAND)
+	target_compile_definitions(quickshell-window PRIVATE QS_WAYLAND)
+	target_link_libraries(quickshell-window PRIVATE Qt6::WaylandClient Qt6::WaylandClientPrivate)
+endif()
+
 qs_add_link_dependencies(quickshell-window quickshell-debug)
 
 target_link_libraries(quickshell-window-init PRIVATE Qt::Qml)

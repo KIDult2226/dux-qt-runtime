@@ -13,11 +13,12 @@ namespace qs::wayland::render {
 struct FrameContents {
 	QSize size;
 	bool alpha = false;
+	bool hdr = false;
 	// Around the pixels the scene changed since this was drawn; unset until it holds a frame.
 	std::optional<QRect> stale;
 
 	[[nodiscard]] bool matches(const FrameContents& other) const {
-		return this->size == other.size && this->alpha == other.alpha;
+		return this->size == other.size && this->alpha == other.alpha && this->hdr == other.hdr;
 	}
 
 	// What to redraw here when the scene changed in `changed`, empty for everything.

@@ -35,6 +35,7 @@
 #endif
 
 #include "animationdriver.hpp"
+#include "hdrimageprovider.hpp"
 #include "iconimageprovider.hpp"
 #include "imageprovider.hpp"
 #include "incubator.hpp"
@@ -98,6 +99,7 @@ EngineGeneration::EngineGeneration(const QDir& rootPath, QmlScanner scanner, QSt
 	this->engine->setIncubationController(&this->incubationController);
 
 	this->engine->addImageProvider("icon", new IconImageProvider());
+	this->engine->addImageProvider("hdr", new HdrImageProvider());
 	this->engine->addImageProvider("qsimage", new QsImageProvider());
 	this->engine->addImageProvider("qspixmap", new QsPixmapProvider());
 

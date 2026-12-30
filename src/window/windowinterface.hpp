@@ -20,18 +20,27 @@ class QsSurfaceFormat {
 	QML_VALUE_TYPE(surfaceFormat);
 	QML_STRUCTURED_VALUE;
 	Q_PROPERTY(bool opaque MEMBER opaque WRITE setOpaque);
+	Q_PROPERTY(bool hdr MEMBER hdr WRITE setHdr);
 
 public:
 	bool opaque = false;
 	bool opaqueModified = false;
+	bool hdr = false;
+	bool hdrModified = false;
 
 	void setOpaque(bool opaque) {
 		this->opaque = opaque;
 		this->opaqueModified = true;
 	}
 
+	void setHdr(bool hdr) {
+		this->hdr = hdr;
+		this->hdrModified = true;
+	}
+
 	[[nodiscard]] bool operator==(const QsSurfaceFormat& other) const {
-		return other.opaqueModified == this->opaqueModified && other.opaque == this->opaque;
+		return other.opaqueModified == this->opaqueModified && other.opaque == this->opaque
+		    && other.hdrModified == this->hdrModified && other.hdr == this->hdr;
 	}
 };
 
