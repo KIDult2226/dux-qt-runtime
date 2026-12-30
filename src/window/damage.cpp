@@ -227,13 +227,11 @@ private:
 	void propagate(QSGNode* node, Subtree subtree);
 	Subtree measureGeometry(QSGGeometryNode* node);
 	void recordGlyphAtlas(QSGGeometryNode* node);
-	void detectTransformChanges();
 
 	std::array<QShader, EFFECT_SHADERS.size()> effectShaders {};
 	QHash<QSGMaterialType*, Bounds> listedShaders;
 	QHash<QSGNode*, Subtree> subtrees;
 	QHash<QSGNode*, Subtree> localBounds;
-	QHash<QSGNode*, QMatrix4x4> transformMatrices;
 	QSet<QSGNode*> dirty;
 	QList<QSGNode*> dirtyNodes;
 	QSet<QSGNode*> forgottenDirty;
@@ -334,9 +332,7 @@ bool SceneDamageTracker::boundedEffectShader(QSGMaterial* material) {
 }
 
 void SceneDamageTracker::setFrame(const QSize& size, qreal scale, const QColor& color, bool full) {
-	const auto fullFrame = full || this->size != size || this->scale != scale || this->color != color;
-	if (fullFrame) this->transformMatrices.clear();
-	this->full |= fullFrame;
+	this->full |= full || this->size != size || this->scale != scale || this->color != color;
 	this->rendering = false;
 	this->size = size;
 	this->color = color;
@@ -604,37 +600,7 @@ void SceneDamageTracker::recordGlyphAtlas(QSGGeometryNode* node) {
 	this->glyphAtlases.insert(node, {.material = material, .size = material->texture()->size});
 }
 
-void SceneDamageTracker::detectTransformChanges() {
-	auto* root = this->rootNode();
-	if (!root) return;
-
-	QHash<QSGNode*, QMatrix4x4> current;
-	QList<QSGNode*> pending {root};
-	while (!pending.isEmpty()) {
-		auto* node = pending.takeLast();
-		if (node->type() == QSGNode::TransformNodeType) {
-			// NOLINTNEXTLINE(cppcoreguidelines-pro-type-static-cast-downcast)
-			const auto matrix = static_cast<QSGTransformNode*>(node)->matrix();
-			current.insert(node, matrix);
-			const auto previous = this->transformMatrices.constFind(node);
-			if (previous != this->transformMatrices.cend() && *previous != matrix
-			    && !this->dirty.contains(node))
-			{
-				// QQuickTransform matrix updates do not always arrive through nodeChanged().
-				// Report the old bounds before refresh() applies the new matrix, so partial
-				// repaint clears both the old and new transformed area.
-				this->nodeChanged(node, QSGNode::DirtyMatrix);
-			}
-		}
-		for (auto* child = node->firstChild(); child; child = child->nextSibling()) {
-			pending.append(child);
-		}
-	}
-	this->transformMatrices = std::move(current);
-}
-
 void SceneDamageTracker::renderScene() {
-	this->detectTransformChanges();
 	// Mark paths below dirty ancestors so refresh() reaches their dirty descendants.
 	for (auto* node: std::as_const(this->dirtyNodes)) {
 		if (!this->dirty.contains(node)) continue;
